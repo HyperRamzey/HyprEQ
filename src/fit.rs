@@ -34,13 +34,18 @@
 //! the same thing on a headphone with a 2 dB null and one with a 20 dB null. Scaling it by
 //! `max|S|` would not, which is `docs/ROADMAP.md` §3.6's other warning.
 //!
-//! `β(f)` comes from the curve's own deviation from its octave-smoothed version: a band that
-//! sits where a smoothed curve says it should is the system, and gets `β ≈ 0`; a band that
-//! sticks out is the measurement, and gets a `β` large enough to walk it back to unity.
+//! `β(f)` comes from how far the curve sits **below** its own octave-smoothed version. A band
+//! that is where the smooth curve says it should be, or above it, is the system: a broad rise
+//! is corrected in full, and a narrow peak is minimum-phase and safe to cut, so both get
+//! `β ≈ 0`. A band that sits *below* the smooth curve is a dip whose correction is a boost into
+//! a null the headphone may not have, and gets a `β` large enough to walk that boost back to
+//! unity. The one-sided sign is Gómez-Bolaños et al.'s notch-only deviation (see [`deviation`]);
+//! the two smoothings, the dB domain, the knee and the all-pass shrink are this project's own.
 //!
-//! Everything here is `f64`, pure, and infallible. Nothing in this module is reached when
-//! `--regularize` is left at its default, so the default output stays byte-identical to the
-//! reference program.
+//! Everything here is `f64`, pure, and infallible. This module is reached whenever a model's
+//! metadata says `"regularize": "auto"` — all five shipped models do — or the CLI asks for a
+//! policy. `--regularize off` bypasses it entirely and reproduces the plain derivation bit for
+//! bit, which is what keeps parity with the reference program testable.
 
 /// The level of a raw measurement, which is what its magnitude has to be reduced by before the
 /// curve can stand for `S`.
@@ -111,16 +116,18 @@ pub const BETA_SMOOTH_OCTAVE: f64 = 1.0 / 6.0;
 /// a 2 dB residual at `+5.93 dB`, a 7 dB residual at `+0.05 dB`.
 pub const KNEE_PER_DB: f64 = 8.0;
 
-/// Lowest `λ` the automatic estimate will use, in dB of deviation.
+/// Lowest `λ` the automatic estimate will use, in dB of downward deviation.
 ///
 /// Three, which is where the shipped measurements put it. Measured on the three curves this
-/// project ships, the smoothed deviation of the raw response has a median of 0.06 dB (FT1 Pro),
-/// 0.32 dB (JBL 770NC) and 0.34 dB (DT 770 Pro) — ordinary texture — while its worst bands are
-/// 3.6 to 8.4 dB and sit at 3.7 kHz and between 8 and 17 kHz: the narrow HF pinna and coupler
-/// notches that are the textbook case for not being chased. A knee at 3 dB therefore leaves a
-/// 6 dB correction at `+5.87 dB` where the curve is ordinary and takes it to `+0.64 dB` or
-/// below at those notches. A knee an octave higher (5 dB) leaves the JBL's worst band almost
-/// fully corrected, which is the behaviour this feature exists to prevent.
+/// project ships (one-sided statistic), the smoothed deviation of the raw response has a median
+/// of 0.010 dB (FT1 Pro), 0.052 dB (DT 770 Pro) and 0.096 dB (JBL 770NC) on their own capture
+/// grids (127/129/94 knots; resampled to 1/48 oct they are 0.0078/0.0200/0.0367 dB) — ordinary
+/// texture — while its worst bands are 3.8 to 5.6 dB and sit at 3.8 kHz and between 8 and
+/// 20 kHz (FT1 Pro's 5.39 dB at 19.96 kHz is the top of that range): the narrow HF pinna and
+/// coupler notches that are the textbook case for not being chased. A knee at 3 dB therefore leaves a 6 dB correction at `+5.87 dB` where the
+/// curve is ordinary and takes it to `+0.4 dB` or below at those notches. A knee an octave
+/// higher (5 dB) leaves the JBL's worst band almost fully corrected, which is the behaviour
+/// this feature exists to prevent.
 pub const LAMBDA_FLOOR_DB: f64 = 3.0;
 
 /// Quantile of the deviation that the automatic `λ` is read from.
@@ -136,18 +143,26 @@ pub const AUTO_TAIL_QUANTILE: f64 = 0.90;
 
 /// How far above that quantile the automatic `λ` sits.
 ///
-/// Thirty percent, which is what leaves ordinary curves at the floor and lifts only the ones
-/// whose texture is genuinely broad. Measured on synthetic curves at this grid: a ±3 dB ripple
-/// every twelfth of an octave gives a 90th percentile of 2.02 dB (knee stays at the floor), a
-/// ±9 dB ripple gives 6.07 dB (knee lifts to 7.89 dB, so a measurement that is twitchy
-/// everywhere is not bypassed everywhere).
+/// Thirty percent, unchanged when the deviation became one-sided — because the factor
+/// multiplies the curve's *own* quantile, it preserves the fraction of bands past the knee
+/// under the new statistic, which is the property the estimate is for. Doubling it to preserve
+/// the old absolute knee on dense ripple would instead have lifted the shipped JBL 770NC from
+/// the floor to 4.81 dB, because that curve's one-sided q90 is 1.85 dB, not half its two-sided
+/// value: real measurements are not symmetric textures.
+///
+/// Measured at this grid on synthetic curves: a ±3 dB ripple every twelfth of an octave gives
+/// q90 = 1.00 dB (knee stays at the floor), a ±9 dB ripple gives 2.99 dB (knee lifts to
+/// 3.89 dB), a ±14 dB ripple gives 4.66 dB (knee 6.05 dB) — so a measurement that is twitchy
+/// everywhere is not bypassed everywhere. A lone narrow peak or notch touches a handful of bins,
+/// so the top decile never sees it and the knee stays at the floor — which is exactly what lets
+/// that feature be bypassed rather than negotiated with.
 pub const AUTO_TAIL_FACTOR: f64 = 1.3;
 
 /// A regularization policy: the knee's position, its steepness, and the two window widths.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Policy {
-    /// Residual level, in dB, at which a band is half-trusted. `λ` above the knee is
-    /// progressively bypassed; `λ` below it is corrected in full.
+    /// Residual level, in dB of downward deviation, at which a band is half-trusted. `λ` above
+    /// the knee is progressively bypassed; `λ` below it is corrected in full.
     pub lambda_db: f64,
     /// Order of magnitude `β` gains per dB of residual. See [`KNEE_PER_DB`].
     pub kappa: f64,
@@ -349,14 +364,67 @@ pub fn smooth_octave(f: &[f64], g: &[f64], fraction: f64) -> Vec<f64> {
     out
 }
 
-/// Absolute deviation of the curve from its own octave-smoothed version, in dB.
+/// Downward deviation of the curve from its own octave-smoothed version, in dB:
+/// `s(f) = max(0, smooth(f) − g(f))`, lightly smoothed again.
 ///
-/// This is the quantity the whole policy hangs on: it says how much of a point is *not*
-/// explainable by a curve that varies smoothly by an octave. Two smoothings are applied in
-/// sequence — the residual against the wide window, then a light smoothing of its magnitude —
-/// because a raw `|residual|` is one-sided and spiky, and a spiky `β` puts steps in the filter.
+/// This is the quantity the whole policy hangs on: it says how much of a point is a dip that a
+/// curve varying smoothly by an octave does not explain. The sign is deliberate and one-sided.
+/// A **peak** in the measurement — the driver's own resonance, a minimum-phase feature — is
+/// invertible: cutting it is the correction the listener asked for, and it must be delivered in
+/// full, so it contributes zero here. A **dip** is the fixture's coupler null or a cancellation
+/// the headphone does not have; filling it demands boost and headroom for a feature that may not
+/// exist, and that is the demand the knee is for.
+///
+/// This is the notch-only statistic of Gómez-Bolaños, Mäkivirta & Pulkki, *Automatic
+/// Regularization Parameter for Headphone Transfer Function Inversion* (JAES 64(10), 752–761,
+/// 2016): σ(ω) = max(0, H̃(ω) − |H(ω)|), the negative deviation of the measured response from
+/// the smoothed response. The same inventors' granted patent EP 3 446 499 B1 states it plainly —
+/// σ²(ω) > 0 only where the smoothed response exceeds the measured one, so the regularization
+/// load is large at notch frequencies, and "peaks in the measured response are inverted while
+/// notches are ignored". A two-sided `|residual|` charged a narrow peak the same load as a narrow
+/// dip and walked back exactly the cuts the feature exists to keep.
+///
+/// Two smoothings are applied in sequence — the residual against the wide window, then a light
+/// smoothing of the positive part — because the raw residual is spiky, and a spiky `β` puts steps
+/// in the filter. The positive part halves the mean on symmetric texture, which is why
+/// [`AUTO_TAIL_FACTOR`] is calibrated for this statistic and not the two-sided one.
 #[must_use]
 pub fn deviation(f: &[f64], g: &[f64], residual_octave: f64, beta_octave: f64) -> Vec<f64> {
+    let n = f.len().min(g.len());
+    let smooth = smooth_octave(f, g, residual_octave);
+    let residual: Vec<f64> = (0..n)
+        .map(|i| {
+            let below = smooth[i] - g[i];
+            // Only a finite value has a sign. A broken sample must stay broken rather than
+            // becoming "no downward deviation", which would silently trust the band.
+            if below.is_finite() {
+                below.max(0.0)
+            } else {
+                f64::NAN
+            }
+        })
+        .collect();
+    smooth_octave(f, &residual, beta_octave)
+}
+
+/// The two-sided deviation `|g − smooth(g)|`, for inputs whose sign is an arbitrary ordering.
+///
+/// [`deviation`] is one-sided because the correction regularizer inverts a *response*: a
+/// minimum-phase peak is safe to cut, so only a downward excursion should raise `β`. That
+/// asymmetry says something about what a peak is, and it is only meaningful when `g` has an
+/// intrinsic up. The stereo trim's input is the signed `L − R` shape, whose sign is just which
+/// ear was written first; swapping the ears negates the curve, and a `max(0, smooth − g)` load
+/// would change under that swap even though the physical pair did not. Because
+/// [`smooth_octave`] is linear, this statistic is exactly sign-invariant, which is what the
+/// trim's ear-swap antisymmetry needs. `Policy::auto` and [`beta_at_freqs`] use the one-sided
+/// [`deviation`]; this function exists for the ordering case, not as a general fallback.
+#[must_use]
+pub fn deviation_symmetric(
+    f: &[f64],
+    g: &[f64],
+    residual_octave: f64,
+    beta_octave: f64,
+) -> Vec<f64> {
     let n = f.len().min(g.len());
     let smooth = smooth_octave(f, g, residual_octave);
     let residual: Vec<f64> = (0..n).map(|i| (g[i] - smooth[i]).abs()).collect();
@@ -406,52 +474,18 @@ pub fn beta(s_db: f64, policy: &Policy) -> f64 {
     10f64.powf(exponent)
 }
 
-/// The correction a regularized inversion applies at one frequency, in dB.
-///
-/// `G = (|S|·|D| + β) / (|S|² + β)` with `S = 10^(raw_db/20)` the measured magnitude, `D` the
-/// target magnitude, and the all-pass reference taken as `A = 1` (flat, zero phase — this is a
-/// magnitude-only correction; the minimum-phase conversion happens later, in `ir.rs`).
-///
-/// `β = 0` gives `|D|/|S|`, the plain inversion, i.e. `target_db − raw_db`: the curve the
-/// engine writes today. `β → ∞` gives 1, i.e. 0 dB. Both ends are asserted in the tests, and
-/// the second one is the reason this form was chosen over the one that penalises `‖G‖²`.
-///
-/// `raw_db` is the measurement *relative to its own reference level* — see [`reference_db`]. The
-/// load is compared against `|S|²`, so an absolute reading is a policy change in disguise.
-#[must_use]
-#[cfg(test)]
-pub fn regularized_gain_db(raw_db: f64, target_db: f64, beta: f64) -> f64 {
-    if !raw_db.is_finite() || !target_db.is_finite() {
-        return f64::NAN;
-    }
-    if !beta.is_finite() && beta > 0.0 {
-        return 0.0; // infinite load: bypass, exactly.
-    }
-    if beta <= 0.0 {
-        return target_db - raw_db; // no load: today's curve, exactly.
-    }
-    let h = 10f64.powf(raw_db / 20.0);
-    let d = 10f64.powf(target_db / 20.0);
-    let g = (h * d + beta) / (h * h + beta);
-    if g.is_finite() && g > 0.0 {
-        20.0 * g.log10()
-    } else {
-        f64::NAN
-    }
-}
-
 /// Shrink an existing correction toward a bypass by the trust factor at that band.
 ///
-/// `raw_db` is the measurement relative to its own reference level, exactly as in
-/// `regularized_gain_db`: the load is weighed against `|S|²`, so `S` has to be a normalized
-/// transfer function rather than an absolute reading of the rig.
+/// `raw_db` is the measurement relative to its own reference level: the load is weighed
+/// against `|S|²`, so `S` has to be a normalized transfer function rather than an absolute
+/// reading of the rig.
 ///
-/// `G_reg = (|S|²·G + β) / (|S|² + β)`. This is `regularized_gain_db` with the target taken
-/// to be whatever the correction already implies — `D = S·G`, the compensated response the
-/// curve is asking for — substituted into the same closed form: `|S|·|S·G| = |S|²·G`, the same
-/// numerator. That identity is asserted in the tests, and it is why one policy serves both
-/// places this is used: a curve derived by inverting a target, and a hand-tuned curve whose
-/// target was decided by a person.
+/// `G_reg = (|S|²·G + β) / (|S|² + β)`. This is the regularized inversion's closed form,
+/// `G = (|S|·|D| + β) / (|S|² + β)`, with the target taken to be whatever the correction
+/// already implies — `D = S·G`, the compensated response the curve is asking for — so
+/// `|S|·|S·G| = |S|²·G` is the same numerator. One policy therefore serves both places this is
+/// used: a curve derived by inverting a target, and a hand-tuned curve whose target was decided
+/// by a person.
 ///
 /// It answers the question the hand-tuned case otherwise dodges. A shipped curve's `+11 dB` at
 /// 9.5 kHz may be correcting a real dip or chasing a coupler resonance, and the difference is
@@ -517,47 +551,6 @@ pub fn beta_at_freqs(raw_f: &[f64], raw_g: &[f64], query_hz: &[f64], policy: &Po
         .collect()
 }
 
-/// The regularized correction curve, as `(freq_hz, gain_dB)` at the measurement frequencies.
-///
-/// `raw` and `target` are the same knot lists the rest of the engine uses; the target is
-/// carried onto the raw grid with the same log-frequency PCHIP the control-point derivation
-/// uses, so the two paths differ in the regularizer and in nothing else. Frequencies are the
-/// measurement frequencies, so a caller can hand the result straight to
-/// [`crate::ir::synthesize_minimum_phase_ir`] the way it would hand it the plain knots.
-#[cfg(test)]
-#[must_use]
-pub fn regularized_curve(
-    raw: &[(f64, f64)],
-    target: &[(f64, f64)],
-    policy: &Policy,
-) -> Vec<(f64, f64)> {
-    if raw.len() < 2 || target.len() < 2 {
-        return Vec::new();
-    }
-    let f: Vec<f64> = raw.iter().map(|&(x, _)| x).collect();
-    let g: Vec<f64> = raw.iter().map(|&(_, y)| y).collect();
-    let tf: Vec<f64> = target.iter().map(|&(x, _)| x).collect();
-    let tg: Vec<f64> = target.iter().map(|&(_, y)| y).collect();
-    let target_on_raw = crate::pchip::Pchip::new(&tf, &tg).eval_grid(&f);
-    let s = deviation(&f, &g, policy.residual_octave, policy.beta_octave);
-    // Both sides of `S·D` are put on the curve's own reference. They have to move together: the
-    // error this produces when the load is zero is `target − raw`, and a shared offset cancels out
-    // of that, so the unregularized curve is bit-for-bit what it always was.
-    let base = reference_db(raw);
-
-    raw.iter()
-        .zip(target_on_raw)
-        .zip(&s)
-        .map(|((raw_pt, target_db), &deviation_db)| {
-            let (freq, raw_db) = *raw_pt;
-            (
-                freq,
-                regularized_gain_db(raw_db - base, target_db - base, beta(deviation_db, policy)),
-            )
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -594,6 +587,24 @@ mod tests {
         (0..n)
             .map(|i| 20.0 * 10f64.powf(f64::from(i as u32) / f64::from((n - 1) as u32) * 3.0))
             .collect()
+    }
+
+    /// The production derivation on a plain knot list, with the fixture shaping disabled: the
+    /// taper start and bypass sit above the grid and the leak discount is zero, so `shape_error`
+    /// is the identity and the call differs from [`crate::model::derive_ctrl_pts_from_raw`] only
+    /// in the regularizer. The tests exercise the code that ships rather than a second copy of
+    /// the closed form.
+    fn derived_with(raw: &[(f64, f64)], target: &[(f64, f64)], policy: &Policy) -> Vec<(f64, f64)> {
+        let raw_pts: Vec<crate::model::Point> = raw.iter().map(|&(x, y)| vec![x, y]).collect();
+        crate::model::derive_ctrl_pts_from_raw_regularized(
+            &raw_pts,
+            target,
+            0.0,
+            f64::MAX,
+            f64::MAX,
+            0.0,
+            policy,
+        )
     }
 
     /// The smoother must be the mean of the window it claims, including at the ends where the
@@ -844,8 +855,8 @@ mod tests {
             .collect();
         let target = vec![(20.0, 0.0), (1000.0, 0.0), (20000.0, 0.0)];
         let policy = Policy::default();
-        let plain = regularized_curve(&raw, &target, &Policy::fixed(f64::INFINITY));
-        let want = regularized_curve(&raw, &target, &policy);
+        let plain = derived_with(&raw, &target, &Policy::fixed(f64::INFINITY));
+        let want = derived_with(&raw, &target, &policy);
         assert_eq!(want.len(), plain.len());
         let bites = (0..want.len()).any(|i| (want[i].1 - plain[i].1).abs() > 1.0);
         assert!(
@@ -860,7 +871,7 @@ mod tests {
             let shifted: Vec<(f64, f64)> = raw.iter().map(|&(x, y)| (x, y + offset)).collect();
             let shifted_target: Vec<(f64, f64)> =
                 target.iter().map(|&(x, y)| (x, y + offset)).collect();
-            let got = regularized_curve(&shifted, &shifted_target, &policy);
+            let got = derived_with(&shifted, &shifted_target, &policy);
             for i in 0..got.len() {
                 assert!(
                     (got[i].1 - want[i].1).abs() < 1e-9,
@@ -1041,8 +1052,8 @@ mod tests {
             "a sparse notch must not raise the knee"
         );
         // Broad texture does raise it, and by how much was measured at this grid: a ±3 dB
-        // ripple every twelfth of an octave has q90 = 2.02 dB (still under the floor), a ±9 dB
-        // one has q90 = 6.07 dB → knee at 1.3 × 6.07 = 7.89 dB.
+        // ripple every twelfth of an octave has q90 = 1.00 dB (still under the floor), a ±9 dB
+        // one has q90 = 2.99 dB → knee at 1.3 × 2.99 = 3.89 dB.
         assert_eq!(
             Policy::auto(&f, &ripple(3.0, 1.0 / 12.0)).lambda_db,
             LAMBDA_FLOOR_DB,
@@ -1050,8 +1061,8 @@ mod tests {
         );
         let wild = Policy::auto(&f, &ripple(9.0, 1.0 / 12.0)).lambda_db;
         assert!(
-            (wild - 7.89).abs() < 0.6,
-            "broad ±9 dB texture should lift the knee to about 7.9 dB, got {wild}"
+            (wild - 3.89).abs() < 0.2,
+            "broad ±9 dB texture should lift the knee to about 3.9 dB, got {wild}"
         );
         assert!(wild > LAMBDA_FLOOR_DB, "and it must be above the floor");
         // A curve noisier than that lifts it further: the estimate is monotone in the texture.
@@ -1076,19 +1087,19 @@ mod tests {
             (0.0, -4.25),
             (12.0, 1.5),
         ] {
-            let plain = regularized_gain_db(raw, target, 0.0);
+            let plain = regularize_correction(raw, target - raw, 0.0);
             assert!(
                 (plain - (target - raw)).abs() < 1e-12,
                 "β=0 must reproduce `target - raw` exactly: {raw}, {target} -> {plain}"
             );
-            let bypass = regularized_gain_db(raw, target, f64::INFINITY);
+            let bypass = regularize_correction(raw, target - raw, f64::INFINITY);
             assert!(
                 bypass.abs() < 1e-12,
                 "β=∞ must give 0 dB, not silence: {raw}, {target} -> {bypass}"
             );
         }
         // Approaching the limit numerically, the same way a real policy does.
-        let deep = regularized_gain_db(-20.0, 0.0, 1e12);
+        let deep = regularize_correction(-20.0, 20.0, 1e12);
         assert!(
             deep.abs() < 1e-6,
             "a huge load should be a bypass, got {deep} dB"
@@ -1107,7 +1118,7 @@ mod tests {
             naive < -100.0,
             "the ‖G‖² form is supposed to collapse toward silence; measured {naive} dB"
         );
-        assert!(regularized_gain_db(-20.0, 0.0, 1e12) > naive + 100.0);
+        assert!(regularize_correction(-20.0, 20.0, 1e12) > naive + 100.0);
     }
 
     /// The policy's shape, with the numbers measured when `KNEE_PER_DB` was chosen: ordinary
@@ -1116,11 +1127,11 @@ mod tests {
     fn texture_is_left_alone_and_a_notch_is_walked_back() {
         let p = Policy::default();
         assert!((p.lambda_db - 3.0).abs() < 1e-12);
-        // s = smoothed deviation, in dB. The numbers below are the measured shape of the knee
-        // at λ = 3, κ = 8: the shipped curves have a median deviation of 0.06–0.34 dB and worst
-        // bands of 3.6–8.4 dB, so the first two assertions are ordinary measurement and the
-        // last is a narrow HF notch.
-        let gain_at = |s: f64| regularized_gain_db(-6.0, 0.0, beta(s, &p));
+        // s = smoothed downward deviation, in dB. The numbers below are the measured shape of
+        // the knee at λ = 3, κ = 8: the shipped curves have a median deviation of 0.010–0.098 dB
+        // and worst bands of 3.8–5.6 dB, so the first two assertions are ordinary measurement
+        // and the last two are narrow HF notches.
+        let gain_at = |s: f64| regularize_correction(-6.0, 6.0, beta(s, &p));
         assert!(
             (gain_at(0.34) - 5.874).abs() < 0.02,
             "median texture on the shipped curves must keep the correction, got {}",
@@ -1133,7 +1144,7 @@ mod tests {
         );
         assert!(
             gain_at(8.4) < 0.01,
-            "the worst band measured on the DT 770 must be bypassed, got {}",
+            "a deep narrow notch must be bypassed, got {}",
             gain_at(8.4)
         );
         assert!(
@@ -1158,14 +1169,14 @@ mod tests {
             prev = g;
         }
         // λ is the knob: raise it and the same notch is believed again.
-        let believed = regularized_gain_db(-6.0, 0.0, beta(7.0, &Policy::fixed(20.0)));
+        let believed = regularize_correction(-6.0, 6.0, beta(7.0, &Policy::fixed(20.0)));
         assert!(
             believed > 5.9,
             "λ=20 should leave a 7 dB excursion alone, got {believed}"
         );
         // A non-finite deviation is a broken measurement: bypass the band, do not correct it.
         assert!(beta(f64::NAN, &p).is_infinite());
-        assert_eq!(regularized_gain_db(-6.0, 0.0, beta(f64::NAN, &p)), 0.0);
+        assert_eq!(regularize_correction(-6.0, 6.0, beta(f64::NAN, &p)), 0.0);
     }
 
     /// End to end on a curve: a narrow notch stops being corrected, a broad region beside it
@@ -1185,8 +1196,8 @@ mod tests {
         // Target: +6 dB everywhere, so the plain correction is +6 dB at every knot.
         let target = vec![(20.0, 6.0), (20_000.0, 6.0)];
 
-        let off = regularized_curve(&raw_pts, &target, &Policy::fixed(f64::INFINITY));
-        let on = regularized_curve(&raw_pts, &target, &Policy::default());
+        let off = derived_with(&raw_pts, &target, &Policy::fixed(f64::INFINITY));
+        let on = derived_with(&raw_pts, &target, &Policy::default());
         assert_eq!(off.len(), raw_pts.len());
 
         let at = |curve: &[(f64, f64)], hz: f64| -> f64 {
@@ -1217,11 +1228,14 @@ mod tests {
             })
             .map(|&(_, g)| g)
             .expect("grid is non-empty");
+        // The derived curve is written on the 0.01 dB grid, so the plain path is the plain
+        // inversion rounded there — the same rounding a shipped knot gets.
+        let plain_notch = crate::model::round2(6.0 - nearest_raw);
         assert!(
-            (at(&off, 1000.0) - (6.0 - nearest_raw)).abs() < 1e-9,
+            (at(&off, 1000.0) - plain_notch).abs() < 1e-9,
             "off must be the plain inversion: {} against {}",
             at(&off, 1000.0),
-            6.0 - nearest_raw
+            plain_notch
         );
         assert!((at(&off, 8000.0) - 6.0).abs() < 1e-9);
         // At the notch, the correction is gone; an octave away, it is not.
@@ -1241,29 +1255,180 @@ mod tests {
         );
     }
 
-    /// The two paths must be the same maths. Shrinking a hand-tuned curve that happens to be
-    /// the plain inversion has to equal inverting the target directly — the numerators are
-    /// identical (`|S|·|S·G| = |S|²·G`), so any difference is an implementation slip.
+    /// The one-sided statistic, on the two features the plot notes advertise. A narrow **peak**
+    /// is the driver's own minimum-phase resonance: cutting it is the correction the user came
+    /// for, so the load must be near zero and the cut delivered in full — at +6 dB and, more
+    /// tellingly, at +12 dB, where the two-sided `|residual|` had grown a load of order ten and
+    /// walked most of the cut away. A narrow **dip** is the fixture's null; the boost that would
+    /// fill it must keep the protective knee.
     #[test]
-    fn shrinking_a_plain_inversion_is_the_same_as_inverting_the_target() {
+    fn a_narrow_peak_is_cut_in_full_while_a_narrow_dip_is_walked_back() {
+        let f = grid(361);
+        let sigma = 1.0 / 12.0;
+        let feature = |center: f64, amp: f64, x: f64| {
+            amp * (-2.0 * ((x / center).log2() / sigma).powi(2)).exp()
+        };
+        let raw: Vec<f64> = f
+            .iter()
+            .map(|&x| feature(3000.0, 6.0, x) + feature(9000.0, -6.0, x))
+            .collect();
+        let nearest = |hz: f64| {
+            f.iter()
+                .enumerate()
+                .min_by(|a, b| (a.1 - hz).abs().total_cmp(&(b.1 - hz).abs()))
+                .map(|(i, _)| i)
+                .expect("grid is non-empty")
+        };
+        let (i_peak, i_dip) = (nearest(3000.0), nearest(9000.0));
         let p = Policy::default();
-        for &(raw, target) in &[
-            (-6.0, 0.0),
-            (4.0, 0.0),
-            (-20.0, 0.0),
-            (0.0, -3.5),
-            (-11.0, 2.0),
-            (12.0, 1.5),
-        ] {
-            for s in [-2.0, 0.0, 1.5, 3.0, 5.0, 9.0] {
-                let b = beta(s, &p);
-                let via_curve = regularize_correction(raw, target - raw, b);
-                let via_target = regularized_gain_db(raw, target, b);
-                assert!(
-                    (via_curve - via_target).abs() < 1e-9,
-                    "raw {raw}, target {target}, s {s}: correction path {via_curve} vs inversion path {via_target} (beta {b})"
-                );
-            }
+        let loads = beta_at_freqs(&f, &raw, &[f[i_peak], f[i_dip]], &p);
+        assert!(
+            loads[0] < 0.01,
+            "a +6 dB peak must read no downward deviation, load {}",
+            loads[0]
+        );
+        assert!(
+            loads[1] > 0.1,
+            "a -6 dB dip must keep a protective load, got {}",
+            loads[1]
+        );
+        assert!(
+            loads[1] > 50.0 * loads[0],
+            "the dip must carry far more load than the peak: {} vs {}",
+            loads[1],
+            loads[0]
+        );
+
+        // Cut the peak fully; fill the dip only partly. The demand at each is `target - raw`
+        // with a flat 0 dB target on the curve's own reference.
+        let pairs: Vec<(f64, f64)> = f.iter().copied().zip(&raw).map(|(x, &y)| (x, y)).collect();
+        let base = reference_db(&pairs);
+        let cut = regularize_correction(raw[i_peak] - base, -raw[i_peak], loads[0]);
+        let boost = regularize_correction(raw[i_dip] - base, -raw[i_dip], loads[1]);
+        assert!(
+            cut < -5.9,
+            "the narrow peak's cut must be delivered in full, got {cut:.2} dB of -6"
+        );
+        assert!(
+            boost > 0.0 && boost < 4.0,
+            "the narrow dip's boost must be walked back, got {boost:.2} dB of +6"
+        );
+
+        // Height must not matter for a peak: at +12 dB the two-sided statistic had a load of
+        // order ten, while the one-sided one still reads zero and the cut stands.
+        let tall: Vec<f64> = f.iter().map(|&x| feature(3000.0, 12.0, x)).collect();
+        let tall_load = beta_at_freqs(&f, &tall, &[f[i_peak]], &p)[0];
+        let tall_cut = regularize_correction(tall[i_peak] - base, -tall[i_peak], tall_load);
+        assert!(
+            tall_load < 0.01,
+            "a +12 dB peak must read no downward deviation either, load {tall_load}"
+        );
+        assert!(
+            tall_cut < -11.5,
+            "a +12 dB peak's cut must stand, got {tall_cut:.2} dB of -12"
+        );
+
+        // Depth sharpens the knee for a dip: a -12 dB dip at the same width is mostly believed
+        // away, where the -6 dB dip kept +3.2 dB of its boost.
+        let deep: Vec<f64> = f.iter().map(|&x| feature(9000.0, -12.0, x)).collect();
+        let deep_load = beta_at_freqs(&f, &deep, &[f[i_dip]], &p)[0];
+        let deep_boost = regularize_correction(deep[i_dip] - base, -deep[i_dip], deep_load);
+        assert!(
+            deep_load > 2.0,
+            "a -12 dB dip must sit well past the knee, load {deep_load}"
+        );
+        assert!(
+            deep_boost < 0.5,
+            "a -12 dB dip's boost must be almost fully walked back, got {deep_boost:.2} dB"
+        );
+    }
+
+    /// `Policy::auto` must read the same one-sided statistic: the shipped measurements (whose
+    /// worst bands are dips, not peaks) keep the knee they were calibrated with, and a lone
+    /// narrow peak does not raise it.
+    #[test]
+    fn auto_knee_on_the_shipped_measurements_stays_calibrated() {
+        let db = crate::model::load_measurement_database(
+            std::path::Path::new(crate::model::DEFAULT_DATA_FILE),
+            std::path::Path::new(crate::model::DEFAULT_MODELS_DIR),
+        )
+        .expect("the shipped measurement database must load from the crate root");
+        let knee = |key: &str| {
+            let m = db.get(key).expect(key);
+            let f: Vec<f64> = m.raw_pts.iter().map(|p| p[0]).collect();
+            let g: Vec<f64> = m
+                .raw_pts
+                .iter()
+                .map(|p| crate::model::point_gain(p))
+                .collect();
+            Policy::auto(&f, &g).lambda_db
+        };
+        // Measured one-sided q90: JBL 1.85 dB, DT 1.14 dB, FT1 0.41 dB. All three sit under the
+        // floor under this statistic; the two-sided one put JBL at 4.29 dB and DT at 4.27 dB,
+        // above it, so the one-sided policy reads the shipped texture as ordinary rather than
+        // as a feature to negotiate with.
+        for key in ["jbl770nc", "dt770_80", "ft1pro"] {
+            assert_eq!(
+                knee(key),
+                LAMBDA_FLOOR_DB,
+                "{key}'s ordinary texture must stay at the floor"
+            );
+        }
+
+        // And the direction the sign buys: a lone narrow peak reads no deviation, so the
+        // automatic knee cannot rise to "negotiate" its cut away.
+        let f = grid(361);
+        let peak: Vec<f64> = f
+            .iter()
+            .map(|&x| 12.0 * (-2.0 * ((x / 3000.0).log2() * 12.0).powi(2)).exp())
+            .collect();
+        assert_eq!(
+            Policy::auto(&f, &peak).lambda_db,
+            LAMBDA_FLOOR_DB,
+            "a lone narrow peak must not lift the knee"
+        );
+    }
+
+    /// The derived path must be exactly the composition it documents: the load is read from the
+    /// raw measurement by [`beta_at_freqs`], the demand is `target − raw` on the curve's own
+    /// reference, and the shrink is [`regularize_correction`]. That is the numerator identity
+    /// `|S|·|S·G| = |S|²·G` the old test-only inversion helper checked between two copies of the
+    /// closed form; with the copy deleted, the identity is checked against the code that ships,
+    /// so the derivation and the composition cannot drift apart.
+    #[test]
+    fn the_regularized_derivation_is_the_documented_composition() {
+        let f = grid(241);
+        // A peak and a dip, plus a tilt, so the one-sided statistic and the reference level are
+        // both exercised rather than a flat fixture that hides either.
+        let raw: Vec<(f64, f64)> = f
+            .iter()
+            .map(|&x| {
+                let peak = 6.0 * (-2.0 * ((x / 3000.0).log2() * 12.0).powi(2)).exp();
+                let dip = -6.0 * (-2.0 * ((x / 9000.0).log2() * 12.0).powi(2)).exp();
+                (x, peak + dip + 0.3 * (x / 1000.0).log2())
+            })
+            .collect();
+        let target = vec![(20.0, 0.0), (20_000.0, 0.0)];
+        let p = Policy::default();
+        let got = derived_with(&raw, &target, &p);
+
+        let rf: Vec<f64> = raw.iter().map(|&(x, _)| x).collect();
+        let rg: Vec<f64> = raw.iter().map(|&(_, y)| y).collect();
+        let base = reference_db(&raw);
+        let loads = beta_at_freqs(&rf, &rg, &rf, &p);
+        let target_at = crate::pchip::pchip_log_interp(&[20.0, 20_000.0], &[0.0, 0.0], &rf);
+        assert_eq!(got.len(), raw.len());
+        for i in 0..raw.len() {
+            let want = crate::model::round2(regularize_correction(
+                rg[i] - base,
+                target_at[i] - rg[i],
+                loads[i],
+            ));
+            assert_eq!(
+                got[i].1, want,
+                "knot {i} ({:.0} Hz): derived {} vs composition {want}",
+                rf[i], got[i].1
+            );
         }
         // And the two ends still hold on this path.
         assert_eq!(regularize_correction(-6.0, 6.0, 0.0), 6.0);
@@ -1313,8 +1478,9 @@ mod tests {
             (mid - 10.0).abs() < 0.5,
             "a flat mid-band boost must survive: {mid}"
         );
-        // Numbers measured for this curve at this grid: deviation 0.25 / 0.24 / 3.53 dB and
-        // load 6.3e-3 / 6.2e-3 / 2.6, turning a +10 dB boost into +9.98 / +9.96 / +0.64 dB.
+        // Numbers measured for this curve at this grid (one-sided statistic): deviation
+        // 0.13 / 0.13 / 3.89 dB and load 5.1e-3 / 5.1e-3 / 5.1, turning a +10 dB boost into
+        // +9.98 / +9.98 / +0.35 dB.
         assert!(
             notch < 1.0,
             "the 9.5 kHz notch chase must be walked back, still {notch:.2} dB"
@@ -1339,9 +1505,9 @@ mod tests {
         let g = vec![0.0; f.len()];
         let pts: Vec<(f64, f64)> = f.iter().zip(&g).map(|(&x, &y)| (x, y)).collect();
 
-        assert!(regularized_curve(&[], &[], &Policy::default()).is_empty());
-        assert!(regularized_curve(&pts[..1], &pts, &Policy::default()).is_empty());
-        assert!(regularized_curve(&pts, &pts[..1], &Policy::default()).is_empty());
+        assert!(derived_with(&[], &[], &Policy::default()).is_empty());
+        assert!(derived_with(&pts[..1], &pts, &Policy::default()).is_empty());
+        assert!(derived_with(&pts, &pts[..1], &Policy::default()).is_empty());
         // A zero frequency is not a frequency, and must not become a divide-by-zero.
         let junk_f = vec![0.0, -30.0, 1000.0, 2000.0];
         let junk_g = vec![1.0, 2.0, 3.0, 4.0];

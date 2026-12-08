@@ -481,7 +481,7 @@ pub fn trim(e: &Ears, ctrl: &Curve, policy: &fit::Policy, max_skew_db: f64) -> T
 
     // Doubt is a function of the shape mismatch's own deviation, on the same windows the
     // regularizer uses everywhere else.
-    let dev = fit::deviation(&e.f, &shape, policy.residual_octave, policy.beta_octave);
+    let dev = fit::deviation_symmetric(&e.f, &shape, policy.residual_octave, policy.beta_octave);
 
     let ctrl_f: Vec<f64> = ctrl.iter().map(|&(x, _)| x).collect();
     let mut t_l = vec![0.0_f64; ctrl_f.len()];

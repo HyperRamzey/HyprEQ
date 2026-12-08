@@ -35,7 +35,6 @@ use hypreq::model::{
     load_measurement_database, upgrade_measurements_json, Database, Model, MODEL_ALIASES,
 };
 use hypreq::plot::{PlotData, PlotInputs};
-use hypreq::tp::TruePeak;
 use hypreq::wav::{comma_sep, read_wav, write_wav_ieee_float, write_wav_pcm_or_float};
 
 /// Exit code argparse uses for a usage error, kept so scripts that branch on it still do.
@@ -198,8 +197,8 @@ struct Args {
     /// Skip EQ convolution in --input mode (run true-peak limiter + measurements only)
     #[arg(long, help_heading = "True-Peak Limiter & Measurements")]
     bypass_eq: bool,
-    /// Trim convolver/limiter trailing latency/tail to match input frame count in
-    /// --input mode
+    /// Trim the post-input tail to the input's frame count in --input mode (leading
+    /// latency is always removed)
     #[arg(long, help_heading = "True-Peak Limiter & Measurements")]
     trim_tail: bool,
     /// Measure audio file / convolved signal and print the true-peak & meter report
@@ -228,7 +227,7 @@ struct Args {
         )
     )]
     assess_budget: f64,
-    /// Regularize the correction by how well the measurement fits a smoothed copy of itself
+    /// Regularize the correction by its downward deviation from a smoothed copy of itself (dips are doubted; narrow peaks are cut in full)
     ///
     /// `off` (the default) keeps the curve the reference program writes. `auto` sets the knee
     /// from the curve's own deviation; a number sets it directly, in dB of deviation. Not a
@@ -719,14 +718,6 @@ fn run(args: Args) -> Result<(), Error> {
                 "to change it, and --bypass-eq writes none: drop one of the two"
             ));
         }
-        // Two filters, one capture: the residual would be read as rig error when it is the trim.
-        if stereo_mode(&args) == hypreq::stereo::Mode::Split {
-            usage_error(concat!(
-                "--verify-with cannot be combined with --stereo split, which applies two filters ",
-                "and would leave one capture to be compared against both; use --stereo report to ",
-                "see the pair, or verify with --stereo off"
-            ));
-        }
         // A mistyped capture path should not cost a full render. The file is read twice — once here,
         // once where the comparison runs — and a capture CSV is a few kilobytes, so the duplicate
         // read buys not threading a parsed curve through three call paths that mostly do not want it.
@@ -820,6 +811,10 @@ fn run(args: Args) -> Result<(), Error> {
         .as_ref()
         .and_then(|p| hypreq::fixture::RigCalibration::from_json_file(p).ok());
     for m in used_models(&models, &selected, args.input.is_some(), args.bypass_eq) {
+        // A recorded `regularize` that is neither a documented word nor a finite knee is a
+        // database defect. Report it here, before any filter or file is produced, instead of
+        // running `off` silently under a report that never mentions the substitution.
+        resolve_regularize_arg(&args, m)?;
         let recipe_fixture = cli_preset_fixture
             .or_else(|| effective_target_preset(m, &args).and_then(preset_fixture_only));
         let custom_target = args.target_csv.is_some()
@@ -1270,54 +1265,25 @@ fn resolve_headphone<'a>(
     models.get(requested).map(|m| m.key.as_str())
 }
 
-fn limit_ir(ir: &mut [f64], lim_cfg: &hypreq::limiter::Cfg, headroom_db: f64) -> f64 {
-    if !lim_cfg.enable {
-        return 0.0;
+/// Remove a leading delay from every written channel.
+///
+/// A linear-phase / phase-matched kernel centres its impulse at `n_taps / 2`, and the limiter
+/// delays its output by its lookahead: both are latency, not programme. Every written file starts
+/// at the input's first sample, whether or not `--trim-tail` asked for the trailing tail to go.
+fn drop_leading_samples(planar: &mut [Vec<f64>], latency: usize) {
+    if latency == 0 {
+        return;
     }
-    let ceiling_db = lim_cfg.ceiling_db.min(headroom_db).min(0.0);
-    let mut tp = TruePeak::new_floored(lim_cfg.ratio, 1);
-    tp.push_ch(0, ir);
-    tp.drain();
-    let ir_dbtp = tp.dbtp();
-    if ir_dbtp > ceiling_db {
-        let gr = ir_dbtp - ceiling_db;
-        let scale = 10.0f64.powf(-gr / 20.0);
-        for x in ir.iter_mut() {
-            *x *= scale;
-        }
-        gr
-    } else {
-        0.0
+    for ch in planar.iter_mut() {
+        let n = latency.min(ch.len());
+        ch.drain(..n);
     }
 }
 
-fn limit_stereo_ir(
-    left: &mut [f64],
-    right: &mut [f64],
-    lim_cfg: &hypreq::limiter::Cfg,
-    headroom_db: f64,
-) -> f64 {
-    if !lim_cfg.enable {
-        return 0.0;
-    }
-    let ceiling_db = lim_cfg.ceiling_db.min(headroom_db).min(0.0);
-    let mut tp = TruePeak::new_floored(lim_cfg.ratio, 2);
-    tp.push_ch(0, left);
-    tp.push_ch(1, right);
-    tp.drain();
-    let ir_dbtp = tp.dbtp();
-    if ir_dbtp > ceiling_db {
-        let gr = ir_dbtp - ceiling_db;
-        let scale = 10.0f64.powf(-gr / 20.0);
-        for x in left.iter_mut() {
-            *x *= scale;
-        }
-        for x in right.iter_mut() {
-            *x *= scale;
-        }
-        gr
-    } else {
-        0.0
+/// Cut (or zero-pad) every channel to exactly `frames` samples.
+fn fit_to_frames(planar: &mut [Vec<f64>], frames: usize) {
+    for ch in planar.iter_mut() {
+        ch.resize(frames, 0.0);
     }
 }
 
@@ -1356,10 +1322,13 @@ fn run_model(
 
     let n_fft_mpv = mpv_n_fft(taps);
     let kaiser_beta = 18.0;
-    // The same inversion of the Kaiser rule the window module uses to go the other way, so the
-    // figure in the report and the figure that chose the taper cannot drift apart by someone
-    // editing one of the two copies of `0.1102`.
-    let kaiser_form_db = hypreq::window::kaiser_atten_db_from_beta(kaiser_beta);
+    // The stop-band specification a Kaiser low-pass design of this beta would target — the same
+    // inversion of the Kaiser rule the window module uses to go the other way, so the figure in
+    // the report and the figure that chose the taper cannot drift apart by someone editing one of
+    // the two copies of `0.1102`. It is *not* the fade's terminal attenuation: a bare half-Kaiser
+    // ramp ends at `1/I0(beta)`, about 36 dB lower, which is why the report labels this number as
+    // a design equivalent and prints the achieved decay floors separately.
+    let kaiser_design_db = hypreq::window::kaiser_atten_db_from_beta(kaiser_beta);
     let mut mpv = synthesize_minimum_phase_ir(
         &active_ctrl,
         fs,
@@ -1378,21 +1347,6 @@ fn run_model(
         phase_done.push(("mastering", a));
     }
 
-    let gr_mpv = limit_ir(&mut mpv.ir, lim_cfg, headroom_db);
-    if gr_mpv > 0.0 {
-        let scale = 10.0f64.powf(-gr_mpv / 20.0);
-        for m in &mut mpv.mag_lin {
-            *m *= scale;
-        }
-        mpv.preamp_db -= gr_mpv;
-        mpv.unwindowed_floor_dbfs -= gr_mpv;
-        mpv.windowed_floor_dbfs -= gr_mpv;
-        for (label, a) in &mut phase_done {
-            if *label == "mastering" {
-                a.floor_dbfs -= gr_mpv;
-            }
-        }
-    }
     write_wav_ieee_float(Path::new(&f64_wav), std::slice::from_ref(&mpv.ir), fs, 64)?;
     if copy_default_ir {
         std::fs::copy(Path::new(&f64_wav), Path::new("ir.wav"))
@@ -1442,8 +1396,9 @@ fn run_model(
         mpv.ir.len() as f64 / f64::from(fs) * 1000.0
     );
     println!(
-        "  HF Mode / Taper   : {apod_desc} + Half-Kaiser Fade (beta={:.1}, {:.1} dB Kaiser formula)",
-        kaiser_beta, kaiser_form_db
+        "  HF Mode / Taper   : {apod_desc} + Half-Kaiser Fade \
+         (beta={:.1}, {:.1} dB low-pass design equivalent)",
+        kaiser_beta, kaiser_design_db
     );
     println!(
         "  Total Preamp      : {:.2} dB (Max Boost +{:.2} dB, {:.2} dB steady-state headroom)",
@@ -1489,23 +1444,9 @@ fn run_model(
     if let Some(a) = phase_stage(&mut rt, fs, "real-time", args)? {
         phase_done.push(("real-time", a));
     }
-    let gr_rt = limit_ir(&mut rt.ir, lim_cfg, headroom_db);
-    if gr_rt > 0.0 {
-        let scale = 10.0f64.powf(-gr_rt / 20.0);
-        for m in &mut rt.mag_lin {
-            *m *= scale;
-        }
-        rt.preamp_db -= gr_rt;
-        rt.unwindowed_floor_dbfs -= gr_rt;
-        rt.windowed_floor_dbfs -= gr_rt;
-        for (label, a) in &mut phase_done {
-            if *label == "real-time" {
-                a.floor_dbfs -= gr_rt;
-            }
-        }
-    }
     let ir_rt_f32: Vec<f32> = rt.ir.iter().map(|&x| x as f32).collect();
     let ir_rt_f64: Vec<f64> = ir_rt_f32.iter().map(|&x| f64::from(x)).collect();
+    let ir_rt_l1_db = l1_gain_db(&ir_rt_f64);
     write_wav_ieee_float(
         Path::new(&mono_rt),
         std::slice::from_ref(&ir_rt_f64),
@@ -1542,15 +1483,22 @@ fn run_model(
         rt.unwindowed_floor_dbfs, rt.windowed_floor_dbfs
     );
     println!(
-        "  IR Peak / Meter   : {:+.3} dBFS sample | {:+.3} dBTP ({}) | {:+.3} dBTP (ITU {})",
+        "  IR Peak / Meter   : {:+.3} dBFS sample | {:+.3} dBTP ({}) | {:+.3} dBTP (ITU {}) | ||h||_1 bound: {:+.2} dB",
         ir_rt_meas.sample_peak_dbfs,
         ir_rt_meas.true_peak_dbtp,
         lim_cfg.ratio.label(),
         ir_rt_meas.itu_dbtp,
-        ir_rt_meas.itu_ratio.label()
+        ir_rt_meas.itu_ratio.label(),
+        ir_rt_l1_db
     );
     println!("  f32 vs f64 Error  : {:.2} dBFS RMS", err_rms_dbfs);
     println!("  Written WAVs      : {mono_rt}, {stereo_rt}");
+    // These filters go into a linear playback chain with no limiter. The steady-state gain is
+    // bounded by max|H| (the preamp puts its peak at the requested headroom), but the worst-case
+    // gain for a transient is the tap sum, which is routinely higher.
+    println!(
+        "  Linear gain       : max|H| = {headroom_db:+.2} dB steady-state; worst-case transient gain ||h||_1 = {ir_rt_l1_db:+.2} dB (a transient can exceed the steady-state bound)"
+    );
     print_phase_block(&phase_done, true);
 
     if args.export_csv {
@@ -1644,6 +1592,7 @@ fn run_model(
                 comma_sep(mpv.ir.len() as u64),
                 mpv.preamp_db
             ),
+            "",
         )?;
     }
 
@@ -1663,6 +1612,12 @@ fn run_model(
     println!("audio-samplerate={fs}");
     println!(
         "af=lavfi=[aformat=sample_fmts=dblp,aresample={fs}:filter_size=256:phase_shift=12:cutoff=0.98:filter_type=kaiser:kaiser_beta=16:osf=dblp[in];amovie={abs_ir_path},aformat=sample_fmts=dblp[ir];[in][ir]afir=irfmt=mono:irnorm=-1:wet=1:minp=1024:maxp=8192:precision=double]"
+    );
+    // The mpv chain applies the FIR and nothing else: no limiter, no dynamic protection. The preamp
+    // keeps a full-scale sine under `headroom_db`, but a transient's worst-case gain is ||h||_1,
+    // which is the number to leave source peaks below if the output must stay under 0 dBFS.
+    println!(
+        "  Note              : this chain is linear: max|H| = {headroom_db:+.2} dB steady-state, but a full-scale transient can reach ||h||_1 = {ir_l1_db:+.2} dB; keep source peaks below that bound or add a downstream limiter."
     );
     Ok(())
 }
@@ -1758,16 +1713,9 @@ fn run_complex_ir_mode(args: &Args, lim_cfg: &hypreq::limiter::Cfg) -> Result<()
         headroom_db: args.headroom_db,
         kaiser_beta: 16.0,
     };
-    let mut res =
+    let res =
         hypreq::complex_eq::design_kirkeby_inverse(&raw_irs, target_ctrl.as_deref(), fs, &cfg)
             .map_err(|e| Error::msg(e.0))?;
-
-    let gr = limit_ir(&mut res.ir, lim_cfg, args.headroom_db);
-    if gr > 0.0 {
-        res.preamp_db -= gr;
-        res.leading_floor_dbfs -= gr;
-        res.trailing_floor_dbfs -= gr;
-    }
 
     for line in hypreq::complex_eq::report_lines(&res) {
         println!("{line}");
@@ -1790,16 +1738,12 @@ fn run_complex_ir_mode(args: &Args, lim_cfg: &hypreq::limiter::Cfg) -> Result<()
         }
         let orig_n = wav_in.planar.first().map_or(0, Vec::len);
         let mut work = convolve_planar_fft(&wav_in.planar, &res.ir, false);
+        // `res.ir` carries the Kirkeby modelling delay, so the full convolution arrives that many
+        // samples late. Drop it before anything is measured or written; `--trim-tail` only decides
+        // whether the post-input tail is kept.
+        drop_leading_samples(&mut work, res.delay_samples);
         if args.trim_tail {
-            let keep = res.delay_samples + orig_n;
-            for ch in &mut work {
-                if ch.len() < keep {
-                    ch.resize(keep, 0.0);
-                } else {
-                    ch.truncate(keep);
-                }
-                ch.drain(..res.delay_samples.min(ch.len()));
-            }
+            fit_to_frames(&mut work, orig_n);
         }
         let m_eq = measure_signal(&work, fs, lim_cfg.ratio);
         print_signal_measurements("Post-EQ (Pre-Limiter)", &m_eq);
@@ -1812,23 +1756,14 @@ fn run_complex_ir_mode(args: &Args, lim_cfg: &hypreq::limiter::Cfg) -> Result<()
                     lim.process(refs.as_mut_slice());
                 }
                 let tail = lim.flush();
-                if !tail.is_empty() {
-                    if args.trim_tail {
-                        let lat = lim.latency_samples();
-                        work = work
-                            .iter()
-                            .zip(&tail)
-                            .map(|(w, t)| {
-                                let joined: Vec<f64> = w.iter().chain(t.iter()).copied().collect();
-                                let end = (lat + orig_n).min(joined.len());
-                                joined[lat.min(joined.len())..end].to_vec()
-                            })
-                            .collect();
-                    } else {
-                        for (w, t) in work.iter_mut().zip(&tail) {
-                            w.extend_from_slice(t);
-                        }
-                    }
+                for (w, t) in work.iter_mut().zip(&tail) {
+                    w.extend_from_slice(t);
+                }
+                // The lookahead is a delay: drop it from the written file whatever `--trim-tail`
+                // says, and let the flag decide only whether the post-input tail survives.
+                drop_leading_samples(&mut work, lim.latency_samples());
+                if args.trim_tail {
+                    fit_to_frames(&mut work, orig_n);
                 }
                 let rep = lim.report();
                 let m_out = measure_signal(&work, fs, lim_cfg.ratio);
@@ -1957,9 +1892,12 @@ fn run_audio_wav_mode(
     let mut work = wav_in.planar;
     let orig_n = work.first().map_or(0, |c| c.len());
     let mut ir_tag = "bypass".to_string();
-    // The filter the output was actually made with. Verification has to run against this one rather
+    // The filters the output was actually made with. Verification has to run against these rather
     // than a re-synthesis of the design, because what the listener hears is the taps, not the knots.
-    let mut applied_ir: Option<(Vec<f64>, f64)> = None;
+    // `--stereo split` applies one filter per ear, so the pair is kept separately: comparing one
+    // capture against a mean of the two would hide exactly the difference the split exists to make.
+    // The label is "" for the shared filter and "left" / "right" for the split pair.
+    let mut applied_irs: Vec<(&'static str, Vec<f64>, f64)> = Vec::new();
 
     let eq_inputs = match (model_cfg, regularized) {
         (Some(model), Some(stages)) => Some((model, stages.shared.0)),
@@ -1991,31 +1929,13 @@ fn run_audio_wav_mode(
         } else {
             None
         };
-        let phase = if per_ear.is_none() {
-            if let Some(mpv) = mpv_filter.as_mut() {
-                let mut p = phase_stage(mpv, fs, "applied", args)?;
-                let gr = limit_ir(&mut mpv.ir, lim_cfg, args.headroom_db);
-                if gr > 0.0 {
-                    let scale = 10.0f64.powf(-gr / 20.0);
-                    for m in &mut mpv.mag_lin {
-                        *m *= scale;
-                    }
-                    mpv.preamp_db -= gr;
-                    mpv.unwindowed_floor_dbfs -= gr;
-                    mpv.windowed_floor_dbfs -= gr;
-                    if let Some(ref mut adj) = p {
-                        adj.floor_dbfs -= gr;
-                    }
-                }
-                p
-            } else {
-                None
-            }
+        let phase = if let Some(mpv) = mpv_filter.as_mut() {
+            phase_stage(mpv, fs, "applied", args)?
         } else {
             None
         };
         if let Some(mpv) = mpv_filter.as_ref() {
-            applied_ir = Some((mpv.ir.clone(), mpv.preamp_db));
+            applied_irs.push(("", mpv.ir.clone(), mpv.preamp_db));
             println!(
                 "  EQ FIR ({})   : {} taps @ {} Hz | Preamp {:+.2} dB (Max boost +{:.2} dB, ||h||_1 {:+.2} dB)",
                 model.file_prefix,
@@ -2066,7 +1986,7 @@ fn run_audio_wav_mode(
                 // Two ears, two filters: when experimental phase is enabled, both kernels are reshaped
                 // jointly so both channels share identical impulse alignment (0 samples ITD skew)
                 // and identical filter lengths.
-                let mut ear_phase: Vec<(&str, hypreq::phase::Adjustment)> = if let Some(crossover) =
+                let ear_phase: Vec<(&str, hypreq::phase::Adjustment)> = if let Some(crossover) =
                     args.experimental_phase
                 {
                     let (mut adj_l, mut adj_r) = hypreq::phase::linearize_band_stereo(
@@ -2094,28 +2014,10 @@ fn run_audio_wav_mode(
                 } else {
                     Vec::new()
                 };
-                let gr_shared =
-                    limit_stereo_ir(&mut left.ir, &mut right.ir, lim_cfg, args.headroom_db);
-                if gr_shared > 0.0 {
-                    let scale = 10.0f64.powf(-gr_shared / 20.0);
-                    for m in &mut left.mag_lin {
-                        *m *= scale;
-                    }
-                    left.preamp_db -= gr_shared;
-                    left.unwindowed_floor_dbfs -= gr_shared;
-                    left.windowed_floor_dbfs -= gr_shared;
-
-                    for m in &mut right.mag_lin {
-                        *m *= scale;
-                    }
-                    right.preamp_db -= gr_shared;
-                    right.unwindowed_floor_dbfs -= gr_shared;
-                    right.windowed_floor_dbfs -= gr_shared;
-
-                    for (_, adj) in &mut ear_phase {
-                        adj.floor_dbfs -= gr_shared;
-                    }
-                }
+                // Both delivered kernels are what verification must judge; one capture is then
+                // compared with each ear's own prediction, never with the mean of the pair.
+                applied_irs.push(("left", left.ir.clone(), left.preamp_db));
+                applied_irs.push(("right", right.ir.clone(), right.preamp_db));
                 for (tag, ir) in [("left", &left), ("right", &right)] {
                     // Padded to the width the shared line's `(prefix)   ` occupies, so the two
                     // variants of this line put their numbers in the same column.
@@ -2160,37 +2062,28 @@ fn run_audio_wav_mode(
                     + ear_phase
                         .first()
                         .map_or(0, |(_, adj)| adj.added_latency_samples);
-                let trim_to_in = args.trim_tail && filter_lat == 0;
-                work = convolve_planar_pair(&work, &left.ir, &right.ir, trim_to_in)
+                // Always convolve the full linear response, then drop the shared modelling delay:
+                // the written file starts at the input's first sample. `--trim-tail` decides only
+                // whether the post-input tail is kept.
+                work = convolve_planar_pair(&work, &left.ir, &right.ir, false)
                     .ok_or_else(|| {
                         Error::msg(format!(
                             "--stereo split hands one filter to each ear, which needs a stereo file; '{input}' has {channels} channel{}",
                             if channels == 1 { "" } else { "s" }
                         ))
                     })?;
-                if args.trim_tail && filter_lat > 0 {
-                    for ch in &mut work {
-                        if ch.len() < filter_lat + orig_n {
-                            ch.resize(filter_lat + orig_n, 0.0);
-                        }
-                        let end = filter_lat + orig_n;
-                        *ch = ch[filter_lat..end].to_vec();
-                    }
+                drop_leading_samples(&mut work, filter_lat);
+                if args.trim_tail {
+                    fit_to_frames(&mut work, orig_n);
                 }
             }
             None => {
                 let mpv = mpv_filter.as_ref().unwrap();
                 let filter_lat = phase.as_ref().map_or(0, |adj| adj.added_latency_samples);
-                let trim_to_in = args.trim_tail && filter_lat == 0;
-                work = convolve_planar_fft(&work, &mpv.ir, trim_to_in);
-                if args.trim_tail && filter_lat > 0 {
-                    for ch in &mut work {
-                        if ch.len() < filter_lat + orig_n {
-                            ch.resize(filter_lat + orig_n, 0.0);
-                        }
-                        let end = filter_lat + orig_n;
-                        *ch = ch[filter_lat..end].to_vec();
-                    }
+                work = convolve_planar_fft(&work, &mpv.ir, false);
+                drop_leading_samples(&mut work, filter_lat);
+                if args.trim_tail {
+                    fit_to_frames(&mut work, orig_n);
                 }
             }
         }
@@ -2207,23 +2100,14 @@ fn run_audio_wav_mode(
                 lim.process(refs.as_mut_slice());
             }
             let tail = lim.flush();
-            if !tail.is_empty() {
-                if args.trim_tail {
-                    let lat = lim.latency_samples();
-                    work = work
-                        .iter()
-                        .zip(&tail)
-                        .map(|(w, t)| {
-                            let joined: Vec<f64> = w.iter().chain(t.iter()).copied().collect();
-                            let end = (lat + orig_n).min(joined.len());
-                            joined[lat.min(joined.len())..end].to_vec()
-                        })
-                        .collect();
-                } else {
-                    for (w, t) in work.iter_mut().zip(&tail) {
-                        w.extend_from_slice(t);
-                    }
-                }
+            for (w, t) in work.iter_mut().zip(&tail) {
+                w.extend_from_slice(t);
+            }
+            // The lookahead is latency, not audio: the written file starts at the input's first
+            // sample regardless of `--trim-tail`, which decides only whether the tail survives.
+            drop_leading_samples(&mut work, lim.latency_samples());
+            if args.trim_tail {
+                fit_to_frames(&mut work, orig_n);
             }
             let rep = lim.report();
             let m_out = measure_signal(&work, fs, lim_cfg.ratio);
@@ -2260,34 +2144,58 @@ fn run_audio_wav_mode(
     if let Some(path) = args.verify_with.as_ref() {
         // Asked and refused is better than asked and ignored: a run that never applied a filter has
         // nothing to verify, and printing nothing would read as a pass.
-        let (Some(model), Some((ir, preamp_db))) = (model_cfg, applied_ir.as_ref()) else {
+        let Some(model) = model_cfg else {
             return Err(Error::msg(format!(
                 "--verify-with: '{}' was given but no filter was applied to this file, so there is nothing to verify",
                 path.display()
             )));
         };
-        // Measure-only writes no files at all, including this one; the report still prints, because
-        // the finding is about the measurement and not about the output.
-        run_verification(
-            model,
-            design_curves
-                .as_ref()
-                .and_then(|(r, _)| r.as_ref())
-                .map(Vec::as_slice),
-            design_curves
-                .as_ref()
-                .and_then(|(_, t)| t.as_ref())
-                .map(Vec::as_slice),
-            ir,
-            fs,
-            *preamp_db,
-            args,
-            (!args.measure_only).then(|| Path::new("")),
-            &format!(
-                "predicted from the {}-tap filter convolved into this file, before the limiter",
-                comma_sep(ir.len() as u64)
-            ),
-        )?;
+        if applied_irs.is_empty() {
+            return Err(Error::msg(format!(
+                "--verify-with: '{}' was given but no filter was applied to this file, so there is nothing to verify",
+                path.display()
+            )));
+        }
+        // One capture, one filter at a time. `--stereo split` applies two kernels, so the capture
+        // is judged against each ear's own delivered filter — with the ear named in the note and a
+        // separate table per ear. Comparing it against a mean of the pair would average away the
+        // interaural difference the split exists to create.
+        //
+        // Measure-only writes no files at all, including these tables; the reports still print,
+        // because the finding is about the measurement and not about the output.
+        for (ear, ir, preamp_db) in &applied_irs {
+            let which = if ear.is_empty() {
+                String::new()
+            } else {
+                format!("{ear}-ear ")
+            };
+            let csv_tag = if ear.is_empty() {
+                String::new()
+            } else {
+                format!("_{ear}")
+            };
+            run_verification(
+                model,
+                design_curves
+                    .as_ref()
+                    .and_then(|(r, _)| r.as_ref())
+                    .map(Vec::as_slice),
+                design_curves
+                    .as_ref()
+                    .and_then(|(_, t)| t.as_ref())
+                    .map(Vec::as_slice),
+                ir,
+                fs,
+                *preamp_db,
+                args,
+                (!args.measure_only).then(|| Path::new("")),
+                &format!(
+                    "predicted from the {}-tap {which}filter convolved into this file, before the limiter",
+                    comma_sep(ir.len() as u64)
+                ),
+                &csv_tag,
+            )?;
+        }
     }
     Ok(())
 }
@@ -2326,14 +2234,22 @@ fn regularize_arg(raw: &str) -> Result<RegularizeArg, String> {
 /// nothing was done and nothing was said, which is the default path.
 type CurveAndReport = (Vec<(f64, f64)>, Vec<String>);
 
-/// Resolve regularize argument against model JSON default.
-fn resolve_regularize_arg(args: &Args, model: &Model) -> RegularizeArg {
-    let raw = args
-        .regularize
-        .as_deref()
-        .or(model.regularize.as_deref())
-        .unwrap_or("off");
-    regularize_arg(raw).unwrap_or(RegularizeArg::Off)
+/// Resolve `--regularize` (which outranks the model's recorded default) to this run's policy.
+///
+/// A recorded value that is neither a documented word nor a finite number is a database defect,
+/// not a reason to fall back to `off`: silently doing that would run a different filter than the
+/// database asked for under a report that says nothing about the substitution.
+fn resolve_regularize_arg(args: &Args, model: &Model) -> Result<RegularizeArg, Error> {
+    let Some(raw) = args.regularize.as_deref().or(model.regularize.as_deref()) else {
+        return Ok(RegularizeArg::Off);
+    };
+    regularize_arg(raw).map_err(|_| {
+        Error::msg(format!(
+            "model '{}' records regularize = '{raw}', which is not a usable value: expected \
+             'off', 'auto', or a finite number in dB",
+            model.key
+        ))
+    })
 }
 
 /// The control curve to build the filter from, and the lines describing what regularization did
@@ -2343,13 +2259,8 @@ fn resolve_regularize_arg(args: &Args, model: &Model) -> RegularizeArg {
 /// reference program derives, which is why parity is unaffected by the flag existing. Anything
 /// else goes through [`Model::regularize`], and the report says which path it took and how far
 /// the knots moved, because "it regularized something" is not a reviewable claim.
-fn regularized_ctrl(model: &Model, args: &Args) -> CurveAndReport {
-    // Validated in the argument phase, where a bad value becomes a usage error. `Off` is the
-    // fallback rather than a panic so this function stays total.
-    let arg = resolve_regularize_arg(args, model);
-    if arg == RegularizeArg::Off {
-        return (model.ctrl_pts.clone(), Vec::new());
-    }
+fn regularized_ctrl(model: &Model, args: &Args) -> Result<CurveAndReport, Error> {
+    let arg = resolve_regularize_arg(args, model)?;
     let f: Vec<f64> = model.raw_pts.iter().map(|p| p[0]).collect();
     let g: Vec<f64> = model
         .raw_pts
@@ -2357,23 +2268,23 @@ fn regularized_ctrl(model: &Model, args: &Args) -> CurveAndReport {
         .map(|p| hypreq::model::point_gain(p))
         .collect();
     let policy = match arg {
+        RegularizeArg::Off => return Ok((model.ctrl_pts.clone(), Vec::new())),
         RegularizeArg::Auto => hypreq::fit::Policy::auto(&f, &g),
         RegularizeArg::Fixed(knee) => hypreq::fit::Policy::fixed(knee),
-        RegularizeArg::Off => return (model.ctrl_pts.clone(), Vec::new()),
     };
     let done = model.regularize(&policy);
     if done.curve().is_empty() {
-        return (
+        return Ok((
             model.ctrl_pts.clone(),
             vec![
                 regularization_banner(&policy, done.describe()).to_string(),
                 "  Curve           : unchanged".to_string(),
             ],
-        );
+        ));
     }
     let curve = done.curve().to_vec();
     let lines = regularization_lines(&policy, &model.ctrl_pts, &curve, done.describe());
-    (curve, lines)
+    Ok((curve, lines))
 }
 
 /// The heading every regularization block shares, so both paths print the same banner.
@@ -2445,19 +2356,17 @@ fn regularization_policy(
     args: &Args,
     model: &Model,
     raw_pts: &[hypreq::model::Point],
-) -> Option<hypreq::fit::Policy> {
-    // Validated in the argument phase, where a bad value becomes a usage error; `Off` is the
-    // fallback rather than a panic so this stays total.
-    match resolve_regularize_arg(args, model) {
-        RegularizeArg::Off => None,
-        RegularizeArg::Fixed(knee) => Some(hypreq::fit::Policy::fixed(knee)),
+) -> Result<Option<hypreq::fit::Policy>, Error> {
+    match resolve_regularize_arg(args, model)? {
+        RegularizeArg::Off => Ok(None),
+        RegularizeArg::Fixed(knee) => Ok(Some(hypreq::fit::Policy::fixed(knee))),
         RegularizeArg::Auto => {
             let f: Vec<f64> = raw_pts.iter().map(|p| p[0]).collect();
             let g: Vec<f64> = raw_pts
                 .iter()
                 .map(|p| hypreq::model::point_gain(p))
                 .collect();
-            Some(hypreq::fit::Policy::auto(&f, &g))
+            Ok(Some(hypreq::fit::Policy::auto(&f, &g)))
         }
     }
 }
@@ -2803,7 +2712,7 @@ fn derive_with_target(
         bypass,
         discount,
     );
-    let Some(policy) = regularization_policy(args, model, &raw) else {
+    let Some(policy) = regularization_policy(args, model, &raw)? else {
         return Ok((plain, Vec::new()));
     };
     let done = hypreq::model::derive_ctrl_pts_from_raw_regularized(
@@ -2956,24 +2865,64 @@ mod grid_tests {
 /// Result of collapsing repeated placement measurements.
 #[derive(Debug)]
 struct EnsembleOutcome {
-    /// Robust raw curve on the model's own grid, normalised at 1 kHz.
+    /// Robust raw curve on the model's own grid, level-aligned on its 300–3000 Hz band.
     raw: Vec<(f64, f64)>,
     /// `sigma_r(f)` on that grid, for the global fit's variance propagation.
     sigma: Vec<(f64, f64)>,
     lines: Vec<String>,
 }
 
+/// The band whose level aligns repeated placement curves.
+///
+/// A single-frequency reference makes `sigma_r` exactly zero at that frequency by construction:
+/// every curve is shifted to agree there, so no placement difference at or near it can ever show
+/// up in the spread. The fit already argues at length against single-frequency references, so the
+/// level is taken from a broad midrange instead.
+const ENSEMBLE_LEVEL_BAND_HZ: (f64, f64) = (300.0, 3000.0);
+
+/// Median of a curve's own samples inside the level band.
+///
+/// Median rather than mean: one narrow spike or null landing in the band must not move the level of
+/// the whole curve. Falls back to the median of every finite sample when the band holds none — a
+/// short or low-frequency-only capture still gets a level instead of an unnormalised curve.
+fn ensemble_level(raw: &[(f64, f64)]) -> Option<f64> {
+    fn median(mut v: Vec<f64>) -> Option<f64> {
+        if v.is_empty() {
+            return None;
+        }
+        v.sort_by(f64::total_cmp);
+        let mid = v.len() / 2;
+        Some(if v.len().is_multiple_of(2) {
+            0.5 * (v[mid - 1] + v[mid])
+        } else {
+            v[mid]
+        })
+    }
+    let (lo, hi) = ENSEMBLE_LEVEL_BAND_HZ;
+    let in_band: Vec<f64> = raw
+        .iter()
+        .filter(|(f, g)| (lo..=hi).contains(f) && g.is_finite())
+        .map(|&(_, g)| g)
+        .collect();
+    if let Some(level) = median(in_band) {
+        return Some(level);
+    }
+    median(
+        raw.iter()
+            .map(|&(_, g)| g)
+            .filter(|g| g.is_finite())
+            .collect(),
+    )
+}
+
 fn normalize_ensemble_curve(raw: &[(f64, f64)]) -> Vec<(f64, f64)> {
     if raw.len() < 2 {
         return raw.to_vec();
     }
-    let (fs, gs): (Vec<f64>, Vec<f64>) = raw.iter().copied().unzip();
-    let at_1k = hypreq::pchip::Pchip::new(&fs, &gs).eval(1000.0);
-    if at_1k.is_finite() {
-        raw.iter().map(|&(f, g)| (f, g - at_1k)).collect()
-    } else {
-        raw.to_vec()
-    }
+    let Some(level) = ensemble_level(raw) else {
+        return raw.to_vec();
+    };
+    raw.iter().map(|&(f, g)| (f, g - level)).collect()
 }
 
 /// Collapse repeated placement measurements into one robust curve.
@@ -3002,8 +2951,9 @@ fn ensemble_stage(
                 (f.is_finite() && f > 0.0 && g.is_finite()).then_some((f, g))
             })
             .collect();
-        // Sort/dedup and level-align each placement curve at 1 kHz before ensemble statistics so
-        // constant SPL/gain offsets between captures never inflate `sigma_r` or bias the median.
+        // Sort/dedup and level-align each placement curve on its 300–3000 Hz band median before
+        // ensemble statistics, so constant SPL/gain offsets between captures never inflate
+        // `sigma_r` or bias the collapse.
         let sorted = hypreq::model::sort_and_dedup_pairs(&raw);
         normalize_ensemble_curve(&sorted)
     };
@@ -3152,6 +3102,18 @@ fn ensemble_stage(
     Ok(Some(EnsembleOutcome { raw, sigma, lines }))
 }
 
+/// Interpolate measurement knots onto a query grid in log frequency with monotone cubic (PCHIP).
+///
+/// This is the engine's convention everywhere else — the control curve, the target, the raw
+/// prediction and the realized filter gain are all evaluated on a log-frequency axis with a
+/// monotone cubic. `fft::interp_grid` is linear *in hertz* and stays where it belongs: reading
+/// dense, uniform FFT bins against a curve (`fixture.rs`, `plot.rs`). Using it inside the QP would
+/// weight the same measurement differently above and below 1 kHz, and would extrapolate a straight
+/// line past the last knot instead of clamping to the measured edge the way PCHIP does.
+fn interp_log_frequency(query: &[f64], nodes_f: &[f64], nodes_g: &[f64]) -> Vec<f64> {
+    hypreq::pchip::pchip_log_interp(nodes_f, nodes_g, query)
+}
+
 fn global_fit_stage(
     ctrl: &[(f64, f64)],
     model: &Model,
@@ -3176,7 +3138,7 @@ fn global_fit_stage(
     let sigma_r = match sigma {
         Some(s) if s.len() >= 2 => {
             let (sf, sg): (Vec<f64>, Vec<f64>) = s.iter().copied().unzip();
-            hypreq::fft::interp_grid(&f, &sf, &sg)
+            interp_log_frequency(&f, &sf, &sg)
         }
         _ => vec![0.6; k],
     };
@@ -3195,7 +3157,7 @@ fn global_fit_stage(
     let rig_term: Vec<f64> = match rig_sigma {
         Some(s) if s.len() >= 2 => {
             let (rf, rs): (Vec<f64>, Vec<f64>) = s.iter().copied().unzip();
-            hypreq::fft::interp_grid(&f, &rf, &rs)
+            interp_log_frequency(&f, &rf, &rs)
         }
         _ => vec![RIG_SIGMA_DB; k],
     };
@@ -3226,7 +3188,7 @@ fn global_fit_stage(
     let listen_spl = args.listen_spl.unwrap_or(85.0);
     let h_cal: Vec<f64> = if raw_active.len() >= 2 {
         let (fr, gr): (Vec<f64>, Vec<f64>) = raw_active.iter().copied().unzip();
-        hypreq::fft::interp_grid(&f, &fr, &gr)
+        interp_log_frequency(&f, &fr, &gr)
     } else {
         vec![0.0; k]
     };
@@ -3284,12 +3246,22 @@ fn global_fit_stage(
             }
         ),
         if use_fec {
-            "  Weights          : w = 1 / (sigma_r^2 + sigma_rig^2 + sigma_fec^2), ERB density, floor 0.30 dB"
-                .to_string()
+            format!(
+                "  Weights          : w = 1 / (sigma_r^2 + sigma_rig^2 + sigma_fec^2 + {:.2}^2) — inverse variance, no ERB factor",
+                qp_cfg.sigma_floor_db
+            )
         } else {
-            "  Weights          : w = 1 / (sigma_r^2 + sigma_rig^2), ERB density, floor 0.30 dB"
-                .to_string()
+            format!(
+                "  Weights          : w = 1 / (sigma_r^2 + sigma_rig^2 + {:.2}^2) — inverse variance, no ERB factor",
+                qp_cfg.sigma_floor_db
+            )
         },
+        format!(
+            "  Prior            : lambda_0 = {:.2} uniform per bin; lambda_2 = {:.1} quoted at 1/{:.0} oct, c_i = lambda_2 (h_ref/h)^4 / E(f), E = ERB log density (1 kHz = 1)",
+            qp_cfg.lambda_0,
+            qp_cfg.lambda_2,
+            hypreq::global_fit::LAMBDA2_REFERENCE_BINS_PER_OCTAVE
+        ),
     ];
     if eff_peak_penalty > 1.0 {
         lines.push(format!(
@@ -3576,7 +3548,7 @@ fn corrected_curve_stages(
         lines.extend(regularized);
         (curve, lines)
     } else {
-        regularized_ctrl(model, args)
+        regularized_ctrl(model, args)?
     };
 
     let rig_sigma: Option<Vec<(f64, f64)>> = calibration.as_ref().map(|cal| {
@@ -3790,7 +3762,8 @@ fn realized_gain_db(ir: &[f64], fs: u32, f_query: &[f64]) -> Vec<f64> {
 ///
 /// `dir` is where the per-band table goes; `None` in measure-only mode, which writes no files at
 /// all. `note` is the one thing the numbers cannot say about the run itself - which of the several
-/// filters this program can write was the one applied.
+/// filters this program can write was the one applied. `csv_tag` is appended to the table's stem,
+/// so a per-ear verification of a split filter does not overwrite the other ear's table.
 /// `raw_active` / `target` are the curves **this run** was designed against — the collapsed
 /// ensemble and the rig-translated raw, and the preset/CSV/family/contour-resolved target —
 /// when the run replaced either. Passing `None` for both (a plain run) keeps the original
@@ -3809,6 +3782,7 @@ fn run_verification(
     args: &Args,
     dir: Option<&std::path::Path>,
     note: &str,
+    csv_tag: &str,
 ) -> Result<(), Error> {
     let Some(path) = args.verify_with.as_ref() else {
         return Ok(());
@@ -3924,7 +3898,7 @@ fn run_verification(
         }
     }
     if let Some(d) = dir {
-        let out = d.join(format!("{}_verification.csv", model.file_prefix));
+        let out = d.join(format!("{}{csv_tag}_verification.csv", model.file_prefix));
         std::fs::write(&out, hypreq::verify::csv_text(&rep))
             .map_err(|e| Error::msg(format!("cannot write '{}': {e}", out.display())))?;
         println!("  Written Verify CSV  : {}", out.display());
@@ -3974,18 +3948,18 @@ fn stereo_mode(args: &Args) -> hypreq::stereo::Mode {
 /// `--regularize off` declines to regularize *the curve*. That is not a claim that a difference
 /// standing on a single capture point is trustworthy, so the trim keeps the documented default knee
 /// and the report says which one was used.
-fn trim_policy(model: &Model, args: &Args) -> (hypreq::fit::Policy, bool) {
+fn trim_policy(model: &Model, args: &Args) -> Result<(hypreq::fit::Policy, bool), Error> {
     let f: Vec<f64> = model.raw_pts.iter().map(|p| p[0]).collect();
     let g: Vec<f64> = model
         .raw_pts
         .iter()
         .map(|p| hypreq::model::point_gain(p))
         .collect();
-    match resolve_regularize_arg(args, model) {
+    Ok(match resolve_regularize_arg(args, model)? {
         RegularizeArg::Auto => (hypreq::fit::Policy::auto(&f, &g), false),
         RegularizeArg::Fixed(knee) => (hypreq::fit::Policy::fixed(knee), false),
         RegularizeArg::Off => (hypreq::fit::Policy::default(), true),
-    }
+    })
 }
 
 /// The ears block, and the two curves to synthesise from when `--stereo split` asked for a pair.
@@ -4027,7 +4001,7 @@ fn stereo_pair(
         return Ok((st::report_lines(&m, ears.len(), None), None));
     }
 
-    let (policy, borrowed) = trim_policy(model, args);
+    let (policy, borrowed) = trim_policy(model, args)?;
     let t = st::trim(&ears, base, &policy, args.stereo_max_skew);
     let (gl, gr) = t.curves(base);
     // The ceiling is still the last word, ear by ear: `safe_cap_db` says what this model's metadata
@@ -4509,6 +4483,31 @@ mod tests {
         }
     }
 
+    /// A recorded `regularize` that is not one of the documented forms is a database defect. It
+    /// used to become `Off` silently, running a different filter than the database asked for; it
+    /// is now an error that names the value and the accepted vocabulary.
+    #[test]
+    fn a_bad_model_regularize_value_is_an_error_not_a_silent_off() {
+        let mut model = notch_cap_fixture();
+        model.regularize = Some("atuo".to_string());
+        let plain = argv(&["-H", "capfixture"]);
+        let text = resolve_regularize_arg(&plain, &model)
+            .expect_err("'atuo' must not become Off")
+            .to_string();
+        assert!(text.contains("atuo"), "{text}");
+        assert!(
+            text.contains("'off', 'auto'"),
+            "the error must name the accepted values: {text}"
+        );
+        // The command-line flag outranks the record, so an explicit override still runs — and is
+        // not refused for a defect it does not consult.
+        let override_args = argv(&["-H", "capfixture", "--regularize", "off"]);
+        assert_eq!(
+            resolve_regularize_arg(&override_args, &model).expect("override"),
+            RegularizeArg::Off
+        );
+    }
+
     /// With the flag off, the curve handed to the filter builder is the model's own — the same
     /// bytes the reference program derives. Nothing else in this PR is allowed to move that.
     /// A hand-tuned model with a +12 dB knot in its notch band, on a measurement smooth enough
@@ -4655,13 +4654,13 @@ mod tests {
             .expect("dt770_80 ships");
         let mut args = Args::try_parse_from(["hypreq", "-H", "dt770_80", "--regularize", "off"])
             .expect("parses");
-        let (curve, lines) = regularized_ctrl(model, &args);
+        let (curve, lines) = regularized_ctrl(model, &args).expect("regularize");
         assert_eq!(curve, model.ctrl_pts, "off must not touch the curve");
         assert!(lines.is_empty(), "off must not print anything: {lines:?}");
 
         // A knee high enough to trust everything must also leave the curve alone, exactly.
         args.regularize = Some("1000".to_string());
-        let (curve, lines) = regularized_ctrl(model, &args);
+        let (curve, lines) = regularized_ctrl(model, &args).expect("regularize");
         assert_eq!(
             curve, model.ctrl_pts,
             "lambda far above every deviation must be a no-op"
@@ -4683,7 +4682,7 @@ mod tests {
 
         // A knee low enough to distrust everything walks the curve to 0 dB, and says so.
         args.regularize = Some("-40".to_string());
-        let (curve, lines) = regularized_ctrl(model, &args);
+        let (curve, lines) = regularized_ctrl(model, &args).expect("regularize");
         assert!(
             curve.iter().all(|&(_, g)| g.abs() < 0.01),
             "a hopeless knee should bypass every band: {:?}",
@@ -4793,6 +4792,30 @@ mod tests {
         assert!(
             max_diff > 0.05,
             "peak penalty + FEC prior should move the fitted curve (diff {max_diff:.4} dB)"
+        );
+    }
+
+    /// The QP's sigma / rig / raw curves are interpolated in log frequency with the same monotone
+    /// cubic the rest of the engine uses. Linear-in-hertz is the other convention in this crate
+    /// (`fft::interp_grid`, kept for dense uniform FFT bins): on the same three knots the two read
+    /// very different numbers at the geometric midpoint, and mixing them would weight a
+    /// measurement differently above and below 1 kHz.
+    #[test]
+    fn global_fit_interpolates_measurement_knots_in_log_frequency() {
+        let nodes_f = [100.0, 1000.0, 10000.0];
+        let nodes_g = [0.0, 10.0, 0.0];
+        // Geometric midpoint of the 100-1000 Hz segment: log10(f) = 2.5.
+        let query = 100.0 * 10f64.powf(0.5);
+        let got = interp_log_frequency(&[query], &nodes_f, &nodes_g)[0];
+        let linear_hz = hypreq::fft::interp_grid(&[query], &nodes_f, &nodes_g)[0];
+        assert!(
+            (got - 7.5).abs() < 1e-6,
+            "PCHIP in log frequency reads {got} dB at {query:.2} Hz; the expected monotone-cubic \
+             value is 7.5 dB"
+        );
+        assert!(
+            (got - linear_hz).abs() > 2.0,
+            "the two conventions agree ({got} vs {linear_hz} dB), so this test proves nothing"
         );
     }
 
@@ -5403,13 +5426,27 @@ mod tests {
             "20 kHz has no headroom once R(f) is counted, got {:+.3} dB",
             top.1
         );
-        // Mid-band the ceiling is ~0.5 dB tighter than the 6 dB hard cap, and the fit sits on it
-        // (measured: +4.47 dB at 8.0 kHz). With h_cal = 0 the bound there is 9 dB, so the fit runs
-        // up to the 6 dB cap and this fails.
+        // Mid-band, R(f) is read with the same log-frequency PCHIP the engine uses for every
+        // curve: the model's 0 -> +12 dB rise between 1 kHz and 20 kHz is ~6.8 dB at 8 kHz, so
+        // q_max = 94 - 85 - R ~= 2.2 dB, well under the 6 dB hard cap, and the fit sits on it
+        // (measured: +2.209 dB; the bound computed here is 2.217 dB). With h_cal = 0 the bound
+        // there is 9 dB, the 6 dB cap binds, and this fails.
         let mid = at(8_000.0).1;
+        let grid = hypreq::global_fit::uniform_log_grid(20.0, 20_000.0, 48);
+        let nearest = *grid
+            .iter()
+            .min_by(|a, b| ((*a - 8_000.0).abs()).total_cmp(&((*b - 8_000.0).abs())))
+            .expect("a grid");
+        let (fr, gr): (Vec<f64>, Vec<f64>) = raw_curve(&model).into_iter().unzip();
+        let r_mid = hypreq::pchip::Pchip::new(&fr, &gr).eval(nearest);
+        let bound = (94.0 - 85.0 - r_mid).clamp(0.0, 6.0);
         assert!(
-            (3.5..6.0).contains(&mid),
-            "8 kHz should sit on its own ceiling (~4.5 dB), not the 6 dB cap, got {mid:+.3}"
+            bound < 5.0,
+            "the fixture no longer exercises the tightened ceiling: bound {bound:+.3} dB"
+        );
+        assert!(
+            mid <= bound + 0.01 && mid >= bound - 0.1,
+            "8 kHz should sit on its own ceiling ({bound:+.3} dB), not the 6 dB cap, got {mid:+.3}"
         );
     }
 
@@ -5651,7 +5688,7 @@ mod tests {
             (want - one_ear).abs() > 0.05,
             "the fixture must make the two readings differ: mean {want} vs right {one_ear}"
         );
-        let (policy, borrowed) = trim_policy(&model, &args);
+        let (policy, borrowed) = trim_policy(&model, &args).expect("trim policy");
         assert!(
             !borrowed,
             "--regularize auto must not report a borrowed knee"
@@ -6279,6 +6316,7 @@ mod tests {
                 &args,
                 Some(dir.as_path()),
                 "probe",
+                "",
             )
             .expect("verification");
             let out = dir.join("cap_fixture_verification.csv");
@@ -6380,6 +6418,60 @@ mod tests {
         assert!(
             f_hi <= 18000.0 + 1e-6,
             "common grid must use the overlap upper bound (18 kHz), got {f_hi:.1} Hz"
+        );
+    }
+
+    /// Level alignment is a 300–3000 Hz band statistic, not a 1 kHz point. A single-frequency
+    /// reference makes `sigma_r` exactly zero there by construction and lets one narrow spike set
+    /// the level of the entire curve.
+    #[test]
+    fn ensemble_level_alignment_ignores_a_spike_at_one_kilohertz() {
+        let curve: Vec<(f64, f64)> = vec![
+            (20.0, 0.0),
+            (50.0, 0.0),
+            (100.0, 0.0),
+            (200.0, 0.0),
+            (300.0, 0.0),
+            (500.0, 0.0),
+            (700.0, 0.0),
+            (850.0, 0.0),
+            (1000.0, 12.0),
+            (1200.0, 0.0),
+            (1500.0, 0.0),
+            (2000.0, 0.0),
+            (2500.0, 0.0),
+            (3000.0, 0.0),
+            (4000.0, 0.0),
+            (8000.0, 0.0),
+            (20000.0, 0.0),
+        ];
+        let spike = curve
+            .iter()
+            .position(|(f, _)| *f == 1000.0)
+            .expect("the fixture has a 1 kHz knot");
+        let out = normalize_ensemble_curve(&curve);
+        for (i, &(_, g)) in out.iter().enumerate() {
+            if i == spike {
+                continue;
+            }
+            assert!(
+                g.abs() < 0.5,
+                "a 1 kHz spike moved the whole curve: sample {i} is now {g:+.2} dB"
+            );
+        }
+        assert!(
+            (out[spike].1 - 12.0).abs() < 0.5,
+            "the spike itself should stay a spike, got {:.2} dB",
+            out[spike].1
+        );
+
+        // A curve with nothing in the band still gets a level: the median of all finite samples.
+        let low = vec![(20.0, 5.0), (50.0, 7.0), (100.0, 9.0)];
+        let out = normalize_ensemble_curve(&low);
+        assert!(
+            (out[1].1 - 0.0).abs() < 1e-12,
+            "the fallback level left the median sample at {:.2} dB, not 0",
+            out[1].1
         );
     }
 

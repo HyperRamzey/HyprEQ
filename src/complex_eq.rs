@@ -20,7 +20,11 @@
 //!
 //! Prior art vs. HyprEQ design choices:
 //! * The Kirkeby–Nelson inversion formula with frequency-dependent `beta(w)` and modeling delay
-//!   `Delta`, and complex fractional-octave smoothing on `H(e^{jw})`, follow the published papers.
+//!   `Delta` follows the published papers, as does complex fractional-octave smoothing on
+//!   `H(e^{jw})`. The smoothing window's *axis* is the paper's: Hatziantoniou & Mourjopoulos
+//!   define weight sequences that are symmetric on the linear frequency scale (Tylka, Boren &
+//!   Choueiri, JAES 65(3), 2017, Eqs. 5–6), not log-frequency-symmetric weights. See
+//!   [`smooth_complex_octave`] for the exact profile and for which details are ours.
 //! * The specific bulk time-of-flight cross-correlation alignment, additive coherence penalty
 //!   `beta(w) = beta_in + beta_out * w_oob(w) + beta_incoh * (1 - gamma^2(w))`, passband RMS
 //!   normalization, and two-sided half-Kaiser FIR windowing are HyprEQ's engineering design.
@@ -184,11 +188,39 @@ pub fn align_to_reference(irs: &[Vec<f64>], n_fft: usize) -> (Vec<Vec<f64>>, Vec
     (aligned, shifts)
 }
 
-/// Hatziantoniou & Mourjopoulos (JAES 2000) generalized complex fractional-octave smoothing.
+/// Generalized complex fractional-octave smoothing (Hatziantoniou & Mourjopoulos, JAES 48(4),
+/// 2000) over the half-spectrum `spec`.
 ///
-/// Applies a centered, strictly positive raised-cosine (Hann) window over `[f * 2^(-oct/2),
-/// f * 2^(+oct/2)]` directly to the complex half-spectrum `spec`, preserving real DC and Nyquist
-/// bins. When `oct <= 0.0` or non-finite, returns `spec` unchanged.
+/// For each bin `k` at frequency `f`, the output is the weighted complex mean of the bins whose
+/// frequencies lie in `[f * 2^(-oct/2), f * 2^(+oct/2)]`; real DC and Nyquist pass through
+/// untouched, and `oct <= 0.0` or non-finite returns `spec` unchanged.
+///
+/// The weight is a raised cosine (Hann) on the **linear bin offset** `|m - k|`, tapered by the
+/// longest side of the band and normalized by the sum of the weights actually used. The support
+/// edges come from the fractional-octave band, so the window spans the correct `oct`-octave
+/// range on any FFT grid; the taper is symmetric on the linear frequency axis, not on a
+/// log-frequency axis. Where the grid cannot resolve the band (at 1/6 octave the band first
+/// contains a bin other than the centre at bin 17 — about 200 Hz on a 4096-bin 48 kHz transform,
+/// 25 Hz on the default 32768-bin transform) the bin is left unsmoothed. That is the same
+/// grid-resolution floor the authors' reference implementation has, not a one-sided cutoff.
+///
+/// That axis is the paper's. Hatziantoniou and Mourjopoulos define the kth weight sequence with
+/// a half-length that grows with the bin index, `m[k] = floor(k / (2Q))`, so each sequence is a
+/// window with `2m[k] + 1` values "centered around k" and "the two ends of the weight sequence
+/// are equidistant to the center" (Eqs. 5–6, as reproduced by Tylka, Boren & Choueiri, "A
+/// Generalized Method for Fractional-Octave Smoothing of Transfer Functions that Preserves
+/// Log-Frequency Symmetry," JAES 65(3), pp. 239–245, 2017, DOI 10.17743/jaes.2016.0053). Their
+/// window is therefore symmetric on a linear frequency scale, not a log one; Tylka et al. show
+/// that this costs log-frequency symmetry (a center-of-mass shift that is < 1 % for 1/3-octave
+/// smoothing) and propose analytic log-domain windows instead. This function implements the
+/// former family, not the latter.
+///
+/// Which details are ours rather than the paper's: the Hann profile (the authors' reference
+/// implementation exposes a rectangular-to-cosine `smoothFactor` instead of fixing a Hann), the
+/// exact `[f/2^(oct/2), f*2^(oct/2)]` support edges, and the per-bin sum-of-weights
+/// normalization. The exact log-band edges are a deliberate improvement over the paper's
+/// `±m[k]` bins, which Tylka et al. note do not span the correct fractional-octave band; the
+/// taper axis remains linear in bins, which is what the paper specifies.
 #[must_use]
 pub fn smooth_complex_octave(spec: &[Complex64], freqs: &[f64], oct: f64) -> Vec<Complex64> {
     let n = spec.len();

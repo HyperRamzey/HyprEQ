@@ -8,12 +8,23 @@
 //! achievable phase lag, so the impulse peak sits at sample 0 with no pre-ringing:
 //! a filter that fixes a resonance without smearing transients backwards.
 //!
-//! Three things in here are policy rather than maths, and they are the reason the
+//! Four things in here are policy rather than maths, and they are the reason the
 //! output is not simply `scipy.signal.minimum_phase(...)`:
 //!
 //! * **preamp** — the curve is normalised so its largest boost lands at
 //!   `headroom_db`, i.e. the filter can never make the signal louder than
 //!   `headroom_db` above full scale, whatever the measurement said.
+//! * **the low-frequency taper** — the correction is faded to 0 dB below the
+//!   audible band: 0.00 dB at ≤10 Hz, then a raised-cosine ramp to the full
+//!   correction at ≥20 Hz. Content that low is inaudible on headphones, so a
+//!   correction there spends excursion and headroom for nothing. The realised
+//!   magnitude therefore intentionally diverges from the control curve under
+//!   20 Hz, while the control curve itself (and the audit table) is unchanged.
+//!   In the phase-matched stereo path the taper is applied to the common
+//!   `(L+R)/2` correction only; the L/R differential `(L-R)/2` is preserved
+//!   untapered, because a 10–20 Hz transition in the zero-phase ratio has a
+//!   pre-ring long enough to push the measured IGD above the < 1 µs target
+//!   (measured: 0.17 µs → 12.48 µs at the 16,384-tap test geometry).
 //! * **the HF wire** — above `hf_bypass_hz` the control knots are `0.00 dB` by
 //!   construction (see [`crate::model::derive_ctrl_pts_from_raw`]), so the coupler's
 //!   half-wave cylinder null is left alone instead of being boosted into a
@@ -268,9 +279,37 @@ pub fn synthesize_stereo_minimum_phase_ir(
     Ok((left, right))
 }
 
-/// Evaluate a PCHIP control curve on the `rfftfreq(n_fft, fs)` grid with optional
-/// ultrasonic Gaussian apodization.
-fn eval_target_db(ctrl_pts: &[(f64, f64)], fs: u32, n_fft: usize, gauss_apodize: bool) -> Vec<f64> {
+/// At or below this frequency the correction is 0.00 dB: sub-20 Hz content is
+/// inaudible on headphones, so boosting or cutting it only spends excursion and
+/// preamp headroom.
+const LF_TAPER_ZERO_HZ: f64 = 10.0;
+
+/// At or above this frequency the control curve is applied at full strength. Between
+/// the two corners the correction is multiplied by a raised cosine, so the taper is
+/// continuous and the curve's lowest knot (usually 20 Hz) is not stepped.
+const LF_TAPER_FULL_HZ: f64 = 20.0;
+
+/// Raised-cosine taper weight `w(f) ∈ [0, 1]` for the inaudible band: `0` at
+/// [`LF_TAPER_ZERO_HZ`] and below, `1` at [`LF_TAPER_FULL_HZ`] and above.
+#[must_use]
+fn low_frequency_taper_weight(f: f64) -> f64 {
+    if f <= LF_TAPER_ZERO_HZ {
+        0.0
+    } else if f >= LF_TAPER_FULL_HZ {
+        1.0
+    } else {
+        let x = (f - LF_TAPER_ZERO_HZ) / (LF_TAPER_FULL_HZ - LF_TAPER_ZERO_HZ);
+        0.5 * (1.0 - (std::f64::consts::PI * x).cos())
+    }
+}
+
+/// Evaluate a PCHIP control curve on the `rfftfreq(n_fft, fs)` grid unchanged by the
+/// low-frequency taper, optionally apodizing above 20.2 kHz.
+///
+/// The stereo phase-matched path needs the raw per-ear curves so it can split them into
+/// the common correction (which the LF taper shapes) and the L/R differential (which it
+/// must not touch); the mono path calls [`eval_target_db`] instead.
+fn eval_curve_db(ctrl_pts: &[(f64, f64)], fs: u32, n_fft: usize, gauss_apodize: bool) -> Vec<f64> {
     let f_nodes: Vec<f64> = ctrl_pts.iter().map(|p| p.0).collect();
     let g_nodes: Vec<f64> = ctrl_pts.iter().map(|p| p.1).collect();
     let curve = Pchip::new(&f_nodes, &g_nodes);
@@ -278,9 +317,6 @@ fn eval_target_db(ctrl_pts: &[(f64, f64)], fs: u32, n_fft: usize, gauss_apodize:
     let fs_f = fs as f64;
     let freqs = rfftfreq(n_fft, fs_f);
     let mut target_db: Vec<f64> = freqs.iter().map(|&f| curve.eval(f)).collect();
-    // DC is the lowest sorted knot's gain, evaluated at 0 Hz (which Pchip clamps to its
-    // lowest sorted frequency knot f_min).
-    target_db[0] = curve.eval(0.0);
 
     if gauss_apodize {
         let (f_start, width) = gauss_apodize_params(fs);
@@ -290,6 +326,20 @@ fn eval_target_db(ctrl_pts: &[(f64, f64)], fs: u32, n_fft: usize, gauss_apodize:
                 *db += -3.0103 * x * x;
             }
         }
+    }
+    target_db
+}
+
+/// Evaluate a PCHIP control curve on the `rfftfreq(n_fft, fs)` grid, taper the
+/// correction to 0 dB below the audible band (see [`LF_TAPER_ZERO_HZ`]), and
+/// optionally apodize above 20.2 kHz.
+fn eval_target_db(ctrl_pts: &[(f64, f64)], fs: u32, n_fft: usize, gauss_apodize: bool) -> Vec<f64> {
+    let freqs = rfftfreq(n_fft, fs as f64);
+    let mut target_db = eval_curve_db(ctrl_pts, fs, n_fft, gauss_apodize);
+    // The PCHIP already clamps a query below its lowest knot to that knot's gain, so
+    // the taper is applied to the clamped value and DC evaluates to exactly 0 dB.
+    for (db, &f) in target_db.iter_mut().zip(&freqs) {
+        *db *= low_frequency_taper_weight(f);
     }
     target_db
 }
@@ -343,6 +393,81 @@ fn minimum_phase_spectrum(mag_lin: &[f64], n_fft: usize) -> Result<Vec<Complex64
     Ok(crate::fft::fft(&lifted).iter().map(|c| c.exp()).collect())
 }
 
+/// One-sided support, in samples, of the symmetric zero-phase differential response
+/// `D(f) = sqrt(M_L(f) / M_R(f))` whose log-magnitude is `half_diff_db`.
+///
+/// `D` is real and even in frequency, so its impulse response is real and even in time:
+/// whatever it does on `[-R, 0]` it also does on `[0, R]`. `R` is the last one-sided
+/// sample that still matters by either of two criteria, whichever is longer:
+///
+/// * amplitude — `|d[n]| > 10⁻⁴ · max|d|` (about −80 dB relative to the peak), which
+///   catches the visible ring; and
+/// * energy — the smallest `R` that leaves at most `10⁻⁶` of the total energy outside
+///   `[-R, R]`, which catches a broad, low-level skirt the amplitude threshold misses.
+///
+/// When the ears are identical `D(f) = 1`, the response is a delta at `n = 0`, and the
+/// result is 0. This is the number the phase-matched delay is built from: a fixed
+/// `n_taps / 2` delay wastes half the filter, and the differential only rings for a few
+/// hundred samples even with several dB of bass mismatch.
+#[must_use]
+fn differential_ring_samples(half_diff_db: &[f64], n_fft: usize) -> usize {
+    let bins = half_diff_db.len();
+    let mut spec = Vec::with_capacity(n_fft);
+    spec.extend(
+        half_diff_db
+            .iter()
+            .map(|&db| Complex64::new(10f64.powf(db / 20.0), 0.0)),
+    );
+    // Hermitian extension of a real, even spectrum: the interior bins mirrored back.
+    for k in (1..bins - 1).rev() {
+        spec.push(Complex64::new(10f64.powf(half_diff_db[k] / 20.0), 0.0));
+    }
+    let ir: Vec<f64> = ifft(&spec).iter().map(|c| c.re).collect();
+
+    let peak = ir.iter().cloned().fold(0.0f64, |a, v| a.max(v.abs()));
+    if peak <= 0.0 || !peak.is_finite() {
+        return 0;
+    }
+    let amplitude_floor = peak * 1e-4;
+    let total_energy: f64 = ir.iter().map(|v| v * v).sum();
+    let energy_budget = total_energy * 1e-6;
+
+    let half = n_fft / 2;
+    // Energy still outside the symmetric window `[-m, m]`, starting with everything but DC.
+    let mut outside = total_energy - ir[0] * ir[0];
+    let mut ring_amplitude = 0usize;
+    let mut ring_energy = 0usize;
+    // A perfect delta has nothing outside `[-0, 0]`, so the empty-window case is checked
+    // before the loop; otherwise the first paired index (m = 1) would be reported and
+    // identical ears would ring for one sample instead of zero.
+    let mut energy_done = outside <= energy_budget;
+    for m in 1..=half {
+        let pos = ir[m];
+        let neg = ir[n_fft - m];
+        // The Nyquist sample is its own mirror; every other index is paired with `n-m`.
+        let pair_energy = if m == half {
+            pos * pos
+        } else {
+            pos * pos + neg * neg
+        };
+        outside -= pair_energy;
+        if pos.abs() > amplitude_floor || neg.abs() > amplitude_floor {
+            ring_amplitude = m;
+        }
+        if !energy_done && outside <= energy_budget {
+            ring_energy = m;
+            energy_done = true;
+        }
+    }
+    ring_amplitude.max(ring_energy)
+}
+
+/// Stop condition for the phase-matched delay search, in microseconds. The documented
+/// target is 1 µs; the search stops at 0.9 µs so a pair that just clears the stop keeps
+/// at least 10% margin, because rustfft's ULP-level structural differences between
+/// platforms can move the measured interaural group delay slightly.
+const IGD_SEARCH_STOP_US: f64 = 0.9;
+
 /// Synthesize a phase-matched stereo FIR pair `(left, right, shared_delay_samples)` that delivers
 /// per-ear magnitude correction with zero interaural phase / group-delay mismatch.
 ///
@@ -355,9 +480,32 @@ fn minimum_phase_spectrum(mag_lin: &[f64], n_fft: usize) -> Result<Vec<Complex64
 /// Here both channels share the minimum-phase response of the geometric-mean magnitude
 /// `M_c(f) = sqrt(M_L(f) * M_R(f))` and multiply it by real, zero-phase differential ratios
 /// `M_L(f) / M_c(f)` and `M_R(f) / M_c(f)`. Both full responses are shifted by an identical causal
-/// modeling delay `delay = (n_taps / 2).max(1)` so the symmetric differential pre-ringing is held
-/// cleanly inside `[0..n_taps]`, keeping interaural group delay near 0 µs while preserving exact
-/// L/R magnitude targets.
+/// modeling delay so the symmetric differential pre-ringing is held cleanly inside `[0..n_taps]`,
+/// which keeps the channels sample-aligned and targets a measured interaural group delay
+/// below 1 µs while preserving exact L/R magnitude targets. The LF taper acts on the common
+/// part of the correction only; the L/R differential is preserved as specified (see the module
+/// note on the taper).
+///
+/// The delay is not a constant, and it is not read off the differential's ring alone.
+/// [`differential_ring_samples`] says where the differential has decayed to −80 dB (or
+/// leaves 10⁻⁶ of its energy), but the half-Kaiser fades sit at the ends of the output
+/// and are symmetric about the differential only at `n_taps/2`: an off-centre delay
+/// windows the differential's long low-frequency tails asymmetrically, and the measured
+/// IGD grows far beyond what the ring suggests — a 4 dB bass shelf has a 288-sample ring
+/// but 424 µs of IGD at the ring-derived delay. The start is therefore
+/// `ring + max(guard, fade_length)`, so the leading fade ends before the pre-ring begins
+/// (the shipped `dt770_80` case at 8,192 taps measured 722 µs when a 280-sample fade
+/// reached 216 samples into a 1,058-sample ring), and the synthesis then measures the
+/// candidate pair's interaural group delay and grows the delay by 1.5× until it is at or
+/// below 0.9 µs (a 10% margin under the 1 µs target), capped at `n_taps/2` where the
+/// window is symmetric and more delay buys no geometry. Ears that are close stop far inside the filter; a mismatched bass shelf
+/// walks to the cap. At the cap a pair can remain above the 1 µs target (the
+/// `dt770_80` CLI case returns 4,096 samples and 23.4 µs) but stays inside the published
+/// 35 µs dichotic threshold (Møller et al. 2007). Measured on the shipped curves: a
+/// 0.5 dB trim stops at 1,324 samples / 0.72 µs at the 16,384-tap test geometry and
+/// 1,531 / 0.62 µs at the 65,536-tap production geometry; a 4 dB shelf reaches
+/// 8,192 / 0.13 µs and 31,366 / 0.29 µs. Both channels use the same delay and the same
+/// fade length, so the pair remains sample-aligned.
 #[allow(clippy::too_many_arguments)]
 pub fn synthesize_stereo_phase_matched_ir(
     left_ctrl: &[(f64, f64)],
@@ -389,8 +537,32 @@ pub fn synthesize_stereo_phase_matched_ir(
         )));
     }
 
-    let target_l_db = eval_target_db(left_ctrl, fs, n_fft, gauss_apodize);
-    let target_r_db = eval_target_db(right_ctrl, fs, n_fft, gauss_apodize);
+    // Split each ear into the common correction `(L+R)/2` and the L/R differential
+    // `(L-R)/2`. The LF taper is applied to the common part only. Tapering the
+    // differential would put the 10–20 Hz raised-cosine transition into the
+    // zero-phase ratio `D(f)`, whose pre-ring is long relative to the tap budget;
+    // measured against the crate it raises the peak IGD of a 4 dB bass shelf from
+    // 0.17 µs to 12.48 µs at the 16,384-tap test geometry even at the n_taps/2 cap,
+    // so the existing < 1 µs guarantee and a per-ear taper cannot both hold here.
+    // The differential is precisely what this mode preserves, and below 10 Hz it is
+    // the only correction left (the common part is 0 dB).
+    let freqs = rfftfreq(n_fft, fs as f64);
+    let left_raw = eval_curve_db(left_ctrl, fs, n_fft, gauss_apodize);
+    let right_raw = eval_curve_db(right_ctrl, fs, n_fft, gauss_apodize);
+    let mut target_l_db = Vec::with_capacity(left_raw.len());
+    let mut target_r_db = Vec::with_capacity(left_raw.len());
+    let mut diff_db = Vec::with_capacity(left_raw.len());
+    for (i, &f) in freqs.iter().enumerate() {
+        let common_db = 0.5 * (left_raw[i] + right_raw[i]);
+        // Half the L/R difference is the log-magnitude of the zero-phase differential
+        // `D(f) = sqrt(M_L/M_R)`; it is kept untapered and drives both the exact per-bin
+        // ratio and the ring that seeds the delay search.
+        let half_diff_db = 0.5 * (left_raw[i] - right_raw[i]);
+        let tapered_common = common_db * low_frequency_taper_weight(f);
+        target_l_db.push(tapered_common + half_diff_db);
+        target_r_db.push(tapered_common - half_diff_db);
+        diff_db.push(half_diff_db);
+    }
     let max_l = target_l_db
         .iter()
         .cloned()
@@ -425,9 +597,13 @@ pub fn synthesize_stereo_phase_matched_ir(
     for (k, &hc) in hc_full.iter().enumerate() {
         let bin = if k <= half { k } else { n_fft - k };
         let mc = mag_c[bin];
+        // A common magnitude below -360 dBFS is numerically silent: `minimum_phase_spectrum`
+        // has already floored its log at 1e-18, so a differential ratio applied here would
+        // be a ratio of nothing. This is reachable through the public API - `headroom_db`
+        // is only required to be finite (main.rs), and e.g. -400 dB puts every bin below
+        // 1e-18 - so the guard stays even though the apodizer alone bottoms out near -16 dB.
         let (dl, dr) = if mc > 1e-18 {
-            let half_diff_db = 0.5 * (target_l_db[bin] - target_r_db[bin]);
-            let ratio = 10f64.powf(half_diff_db / 20.0);
+            let ratio = 10f64.powf(diff_db[bin] / 20.0);
             (ratio, 1.0 / ratio)
         } else {
             (1.0, 1.0)
@@ -439,29 +615,87 @@ pub fn synthesize_stereo_phase_matched_ir(
     let ir_l_full: Vec<f64> = ifft(&hl_full).iter().map(|c| c.re).collect();
     let ir_r_full: Vec<f64> = ifft(&hr_full).iter().map(|c| c.re).collect();
 
-    // Center the impulse symmetrically at `n_taps / 2` with matched leading/trailing Kaiser
-    // tapers so the zero-phase differential filter `D_L(f) = sqrt(M_L / M_R)` stays symmetric
-    // around `delay`, avoiding asymmetric truncation phase shift at low frequencies.
-    let delay = (n_taps / 2).max(1);
-    let edge_tail = n_tail.min(delay / 4);
-    let lead_tail = edge_tail;
-    let trail_tail = edge_tail;
+    // The differential's amplitude/energy ring is only a *floor* for the delay, not a
+    // guarantee. The half-Kaiser fades are applied at the two ends of the output, so they
+    // are symmetric about the zero-phase differential only when the delay is n_taps/2;
+    // off-centre, the differential's long low-frequency tails are windowed asymmetrically
+    // and the measured IGD grows even when the ring is a few hundred samples (a 4 dB bass
+    // shelf has a 288-sample ring but 424 µs IGD at the ring-derived delay). The search
+    // therefore measures the actual pair's IGD, growing from `ring + max(guard, fade)`
+    // until the 0.9 µs stop (10% margin under the 1 µs target) holds or the cap is
+    // reached. The cap is n_taps/2: at that
+    // point the window is symmetric about the differential, this architecture cannot do
+    // better with more delay, and the old fixed value is exactly the cap. The target can
+    // remain unmet at the cap (the `dt770_80` CLI case returns 23.4 µs there, inside the
+    // 35 µs published threshold). Both channels share the delay and the taper length, so
+    // the pair stays sample-aligned.
+    let margin = (n_tail / 32).max(64);
+    let ring = differential_ring_samples(&diff_db, n_fft);
+    let cap = (n_taps / 2).max(1);
+    // The leading half-Kaiser fade has the same length as the trailing one,
+    // `min(n_tail, delay/4)`, and it must not reach into the differential's pre-ring:
+    // the ring occupies `[delay - ring, delay + ring]`, so the fade has to end at or
+    // before `delay - ring`. Starting from the guard alone is not enough — for the
+    // shipped `dt770_80` CLI case at 8,192 taps the guard is 64 samples but
+    // `delay/4` is 280, so the fade reached 216 samples into a 1,058-sample ring and
+    // the measured IGD was 722 µs. Grow the start until `delay - ring` covers the
+    // fade; the fixed point exists because the right-hand side grows by at most
+    // `ring + n_tail` and the cap is `n_taps/2`.
+    let mut start = (ring + margin).min(cap).max(1);
+    loop {
+        let lead = n_tail.min(start / 4);
+        let needed = ring.saturating_add(margin.max(lead));
+        if needed <= start || start >= cap {
+            break;
+        }
+        start = needed.min(cap);
+    }
 
-    let finish = |full: &[f64], mag_lin: Vec<f64>, max_boost_db: f64| -> IrResult {
+    let build_ir = |full: &[f64], delay: usize| -> Vec<f64> {
         let mut ir = Vec::with_capacity(n_taps);
         for i in 0..n_taps {
             ir.push(full[(i + n_fft - delay) % n_fft]);
         }
-        // Symmetrically centered IR has both leading and trailing edges; report worst-case floor.
-        let unwindowed_floor_dbfs = db_floor(&ir[..ir.len().min(128)], 128).max(db_floor(&ir, 128));
-        if lead_tail > 0 {
-            ir[..lead_tail].reverse();
-            half_kaiser_tail_apply(&mut ir[..lead_tail], lead_tail, kaiser_beta);
-            ir[..lead_tail].reverse();
+        let edge = n_tail.min(delay / 4);
+        if edge > 0 {
+            ir[..edge].reverse();
+            half_kaiser_tail_apply(&mut ir[..edge], edge, kaiser_beta);
+            ir[..edge].reverse();
+            half_kaiser_tail_apply(&mut ir, edge, kaiser_beta);
         }
-        if trail_tail > 0 {
-            half_kaiser_tail_apply(&mut ir, trail_tail, kaiser_beta);
+        ir
+    };
+
+    let mut delay = start;
+    let (ir_l, ir_r) = loop {
+        let l = build_ir(&ir_l_full, delay);
+        let r = build_ir(&ir_r_full, delay);
+        let within_guarantee = matches!(
+            crate::stereo::measure_interaural_group_delay(
+                &l,
+                &r,
+                fs,
+                crate::stereo::IGD_BAND_LO_HZ,
+                crate::stereo::IGD_BAND_HI_HZ,
+            ),
+            Some(igd) if igd.max_igd_us <= IGD_SEARCH_STOP_US
+        );
+        if within_guarantee || delay >= cap {
+            break (l, r);
         }
+        let next = delay + delay / 2;
+        delay = (if next <= delay { delay + 1 } else { next }).min(cap);
+    };
+
+    let finish = |full: &[f64], ir: Vec<f64>, mag_lin: Vec<f64>, max_boost_db: f64| -> IrResult {
+        // The unwindowed floor is the same extraction before the edge fades, so the report
+        // keeps its "fade effect" meaning; the windowed floor is measured on the returned IR.
+        let mut raw = Vec::with_capacity(n_taps);
+        for i in 0..n_taps {
+            raw.push(full[(i + n_fft - delay) % n_fft]);
+        }
+        let unwindowed_floor_dbfs =
+            db_floor(&raw[..raw.len().min(128)], 128).max(db_floor(&raw, 128));
         let windowed_floor_dbfs = db_floor(&ir[..ir.len().min(100)], 100).max(db_floor(&ir, 100));
         let energy_in = crate::accum::sum_of_squares(&ir);
         let energy_full = crate::accum::sum_of_squares(full);
@@ -481,8 +715,8 @@ pub fn synthesize_stereo_phase_matched_ir(
         }
     };
 
-    let left = finish(&ir_l_full, mag_l, max_l);
-    let right = finish(&ir_r_full, mag_r, max_r);
+    let left = finish(&ir_l_full, ir_l, mag_l, max_l);
+    let right = finish(&ir_r_full, ir_r, mag_r, max_r);
     Ok((left, right, delay))
 }
 
@@ -587,18 +821,14 @@ pub fn apply_notch_mode(
     for &(f, g) in ctrl_pts {
         let w = notch_blend_weight(f, f_lo, f_hi, skirt_oct);
         if w > 0.0 && g > 0.0 {
-            match mode {
-                NotchMode::Zero => {
-                    let blended = (1.0 - w) * g;
-                    out.push((f, round4(blended)));
-                }
-                NotchMode::Safe => {
-                    let capped = safe_cap_db * (g / safe_cap_db).tanh();
-                    let blended = (1.0 - w) * g + w * capped;
-                    out.push((f, round4(blended)));
-                }
-                NotchMode::Original => out.push((f, g)),
-            }
+            // `Original` returned above, so only `Zero` and `Safe` reach this loop.
+            let blended = if mode == NotchMode::Zero {
+                (1.0 - w) * g
+            } else {
+                let capped = safe_cap_db * (g / safe_cap_db).tanh();
+                (1.0 - w) * g + w * capped
+            };
+            out.push((f, round4(blended)));
         } else {
             out.push((f, g));
         }
@@ -953,8 +1183,12 @@ mod tests {
         assert_eq!(notch_blend_weight(4500.0, 3900.0, 4100.0, 0.20), 0.0);
     }
 
+    /// The inaudible-band taper forces the DC correction to 0 dB regardless of what the
+    /// curve's lowest knot says. Knot order must still not matter, because the PCHIP query
+    /// at 0 Hz is clamped to the lowest sorted knot either way and the taper multiplies it
+    /// by exactly zero.
     #[test]
-    fn dc_evaluates_from_lowest_frequency_knot_regardless_of_knot_order() {
+    fn dc_bin_is_the_tapered_zero_correction_for_sorted_and_unsorted_knots() {
         let descending = vec![(20000.0, 10.0), (1000.0, 5.0), (20.0, -3.0)];
         let ascending = vec![(20.0, -3.0), (1000.0, 5.0), (20000.0, 10.0)];
         let res_desc =
@@ -967,6 +1201,49 @@ mod tests {
             "DC bin must match between sorted and unsorted knots: desc={}, asc={}",
             res_desc.mag_lin[0],
             res_asc.mag_lin[0]
+        );
+        for (label, res) in [("desc", &res_desc), ("asc", &res_asc)] {
+            let no_correction = 10f64.powf(res.preamp_db / 20.0);
+            assert!(
+                (res.mag_lin[0] - no_correction).abs() < 1e-15,
+                "{label}: DC must carry no correction, mag={} expected={no_correction}",
+                res.mag_lin[0]
+            );
+        }
+    }
+
+    /// A +6 dB demand at 20 Hz must be gone at 10 Hz and untouched at 20 Hz: the taper is
+    /// 0 dB at ≤10 Hz, a raised cosine to full at ≥20 Hz. Compare the realised curve with
+    /// the preamp taken back out, so the assertion is about correction, not level.
+    #[test]
+    fn the_inaudible_band_taper_removes_the_sub_20hz_correction() {
+        let ctrl = [(20.0, 6.0), (1000.0, 0.0), (20000.0, 0.0)];
+        // 48 kHz FFT over 48,000 samples gives exactly 1 Hz bins, so 10 Hz and 20 Hz are
+        // real bins rather than a straddled approximation.
+        let r = synthesize_minimum_phase_ir(&ctrl, 48000, 48000, 8192, 0, 0.0, false, 18.0)
+            .expect("synthesis");
+        let shape_db = |hz: usize| 20.0 * r.mag_lin[hz].log10() - r.preamp_db;
+        assert!(
+            shape_db(10).abs() < 1e-9,
+            "10 Hz must be tapered to 0 dB, got {:+.6} dB",
+            shape_db(10)
+        );
+        assert!(
+            (shape_db(20) - 6.0).abs() < 1e-9,
+            "20 Hz must carry the full +6 dB, got {:+.6} dB",
+            shape_db(20)
+        );
+        // Halfway through the raised-cosine ramp the correction is exactly half.
+        assert!(
+            (shape_db(15) - 3.0).abs() < 0.01,
+            "15 Hz must be the half-weight point, got {:+.6} dB",
+            shape_db(15)
+        );
+        // Above the ramp the control curve is applied unchanged.
+        assert!(
+            shape_db(1000).abs() < 1e-9,
+            "1 kHz must be untouched, got {:+.6} dB",
+            shape_db(1000)
         );
     }
 
@@ -1363,7 +1640,15 @@ mod linear_probe_tests {
             16.0,
         )
         .expect("phase-matched stereo");
-        assert_eq!(delay, 8192);
+        // This is the worst case: a 4 dB bass shelf is exactly the differential whose
+        // off-centre windowing climbs to the n_taps/2 cap (the near-identical case stops
+        // far below it; see `phase_matched_delay_tracks_...`). The old fixed choice was
+        // also 8192, so this pair is unchanged - the derived delay wins where the ears
+        // are close, which is the common case.
+        assert!(
+            delay <= 16384 / 2,
+            "delay {delay} must not exceed the symmetric-window cap"
+        );
         let igd_pm = crate::stereo::measure_interaural_group_delay(
             &pm_l.ir,
             &pm_r.ir,
@@ -1410,7 +1695,12 @@ mod linear_probe_tests {
             &ctrl, &ctrl, 48000, 16384, 8192, 2048, -1.5, false, 16.0,
         )
         .expect("identical phase-matched");
-        assert_eq!(delay, 4096);
+        // No differential to ring, so the delay is only the guard: 64 samples here.
+        // The old fixed choice was exactly 4096 (half the taps).
+        assert!(
+            delay <= 8192 / 32,
+            "identical ears need only the guard, got delay {delay}"
+        );
         let max_diff = pm_l
             .ir
             .iter()
@@ -1430,5 +1720,283 @@ mod linear_probe_tests {
         )
         .expect("igd");
         assert!(igd.max_igd_us < 1e-6);
+    }
+
+    /// The delay must follow what the differential actually does. A fraction of a
+    /// decibel of L/R mismatch is a short ring and stops far inside the filter; a 4 dB
+    /// bass shelf is the hard case and, at this geometry, walks all the way to the
+    /// symmetric-window cap (`n_taps/2`, where the old fixed choice sat) because nothing
+    /// shorter measured below the 1 µs target. The pair must also remain sample-aligned
+    /// and finite at both edges.
+    #[test]
+    fn phase_matched_delay_tracks_the_differential_ring_not_half_the_taps() {
+        // Pair 1: the ears differ by only 0.5 dB below 100 Hz.
+        let near_l = [(20.0, 0.5), (100.0, 0.5), (1000.0, 0.0), (20000.0, 0.0)];
+        let near_r = [(20.0, 0.0), (100.0, 0.0), (1000.0, 0.0), (20000.0, 0.0)];
+        // Pair 2: a 4 dB bass shelf, the case the phase-matched mode exists for.
+        let shelf_l = [
+            (20.0, 4.0),
+            (60.0, 4.0),
+            (120.0, 2.0),
+            (250.0, 0.0),
+            (1000.0, 0.0),
+            (20000.0, 0.0),
+        ];
+        let shelf_r = [
+            (20.0, 0.0),
+            (60.0, 0.0),
+            (120.0, 0.0),
+            (250.0, 0.0),
+            (1000.0, 0.0),
+            (20000.0, 0.0),
+        ];
+        let n_fft = 32768;
+        let n_taps = 16384;
+        let (near_l_res, near_r_res, near_delay) = synthesize_stereo_phase_matched_ir(
+            &near_l, &near_r, 48000, n_fft, n_taps, 4096, -1.5, false, 16.0,
+        )
+        .expect("near-identical phase-matched");
+        let (shelf_l_res, shelf_r_res, shelf_delay) = synthesize_stereo_phase_matched_ir(
+            &shelf_l, &shelf_r, 48000, n_fft, n_taps, 4096, -1.5, false, 16.0,
+        )
+        .expect("4 dB shelf phase-matched");
+
+        assert!(
+            near_delay < n_taps / 4,
+            "0.5 dB mismatch must ring for far less than half the filter, got {near_delay}"
+        );
+        assert!(
+            shelf_delay > near_delay,
+            "a 4 dB shelf must need more delay than a 0.5 dB trim: {shelf_delay} vs {near_delay}"
+        );
+        assert!(
+            shelf_delay <= n_taps / 2,
+            "the shelf must stop at the symmetric-window cap n_taps/2 = {}, got {shelf_delay}",
+            n_taps / 2
+        );
+        for (label, delay) in [("near", near_delay), ("shelf", shelf_delay)] {
+            assert!(delay > 0, "{label}: the delay is still causal");
+            assert!(
+                delay <= n_taps / 2,
+                "{label}: the cap must hold, got {delay}"
+            );
+        }
+
+        for (label, res) in [
+            ("near-left", &near_l_res),
+            ("near-right", &near_r_res),
+            ("shelf-left", &shelf_l_res),
+            ("shelf-right", &shelf_r_res),
+        ] {
+            assert_eq!(res.ir.len(), n_taps, "{label}: identical channel lengths");
+            assert!(
+                res.ir.iter().all(|v| v.is_finite()),
+                "{label}: non-finite sample in IR"
+            );
+            let peak = res.ir.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
+            assert!(peak > 0.0, "{label}: silent IR");
+            assert!(
+                res.ir[0].abs() < 1e-4 * peak,
+                "{label}: the leading taper must start at least 80 dB below the peak, got {}",
+                res.ir[0].abs() / peak
+            );
+        }
+
+        let igd = crate::stereo::measure_interaural_group_delay(
+            &shelf_l_res.ir,
+            &shelf_r_res.ir,
+            48000,
+            crate::stereo::IGD_BAND_LO_HZ,
+            crate::stereo::IGD_BAND_HI_HZ,
+        )
+        .expect("igd");
+        assert!(
+            igd.max_igd_us < 1.0,
+            "shared delay must keep the L/R group delay difference at 0, got {:.4} µs",
+            igd.max_igd_us
+        );
+    }
+
+    /// A pathological differential can ring longer than the tap budget can pay for, so
+    /// the delay must be clamped. A hard 12 dB step at 1 kHz has a measured ring of
+    /// thousands of samples; at 1,024 taps the search clamps to the symmetric-window
+    /// centre, `n_taps/2 = 512`, because any shorter delay windows the differential's
+    /// pre-ring asymmetrically.
+    #[test]
+    fn phase_matched_delay_is_capped_for_a_pathological_differential() {
+        let left_ctrl = [(20.0, 0.0), (999.0, 0.0), (1001.0, 12.0), (20000.0, 12.0)];
+        let right_ctrl = [(20.0, 0.0), (20000.0, 0.0)];
+        let n_taps = 1024;
+        let (l, r, delay) = synthesize_stereo_phase_matched_ir(
+            &left_ctrl,
+            &right_ctrl,
+            48000,
+            32768,
+            n_taps,
+            128,
+            -1.5,
+            false,
+            18.0,
+        )
+        .expect("pathological phase-matched");
+        assert_eq!(
+            delay,
+            n_taps / 2,
+            "the uncapped ring (thousands of samples) must clamp to the n_taps/2 cap"
+        );
+        assert!(l.ir.iter().chain(&r.ir).all(|v| v.is_finite()));
+    }
+
+    /// MEDIUM 9 in the phase-matched path: the 10-20 Hz raised-cosine taper acts on the
+    /// common correction only. At 10 Hz the +10 dB common demand is gone, so the pair
+    /// carries just its differential (+-5 dB around the shared -11.5 dB preamp); at
+    /// 20 Hz the taper is fully open and the common +5 dB is restored. The differential
+    /// is deliberately not tapered: a 10-20 Hz transition in the zero-phase ratio has a
+    /// pre-ring long enough to blow past the < 1 µs IGD target (measured 0.17 -> 12.48
+    /// µs at this geometry with a per-ear taper).
+    #[test]
+    fn phase_matched_stereo_tapers_only_the_common_correction_below_20hz() {
+        let left_ctrl = [
+            (10.0, 10.0),
+            (20.0, 10.0),
+            (60.0, 10.0),
+            (120.0, 4.0),
+            (250.0, 0.0),
+            (1000.0, 0.0),
+            (20000.0, 0.0),
+        ];
+        let right_ctrl = [
+            (10.0, 0.0),
+            (20.0, 0.0),
+            (60.0, 0.0),
+            (120.0, 0.0),
+            (250.0, 0.0),
+            (1000.0, 0.0),
+            (20000.0, 0.0),
+        ];
+        let n = 32768;
+        let (pm_l, pm_r, delay) = synthesize_stereo_phase_matched_ir(
+            &left_ctrl,
+            &right_ctrl,
+            48000,
+            n,
+            16384,
+            4096,
+            -1.5,
+            false,
+            16.0,
+        )
+        .expect("tapered phase-matched");
+        assert!(delay <= 16384 / 2, "delay {delay} past the cap");
+        // Shared preamp: -1.5 dB headroom minus the 10 dB peak demand.
+        assert!(
+            (pm_l.preamp_db - (-11.5)).abs() < 1e-9,
+            "preamp {}",
+            pm_l.preamp_db
+        );
+        let hl = crate::fft::rfft(&pm_l.ir, n);
+        let hr = crate::fft::rfft(&pm_r.ir, n);
+        let freqs = rfftfreq(n, 48000.0);
+        let nearest = |hz: f64| {
+            let mut best = 0usize;
+            let mut best_err = f64::INFINITY;
+            for (k, &f) in freqs.iter().enumerate() {
+                let err = (f - hz).abs();
+                if err < best_err {
+                    best_err = err;
+                    best = k;
+                }
+            }
+            best
+        };
+        // 10 Hz: common fully tapered, differential intact -> about -6.5 / -16.5 dBFS.
+        // Without the taper the pair would sit 5 dB hotter at -1.5 / -11.5.
+        let k10 = nearest(10.0);
+        let l10 = 20.0 * hl[k10].norm().log10();
+        let r10 = 20.0 * hr[k10].norm().log10();
+        assert!(
+            (l10 - (-6.5)).abs() < 0.25,
+            "left at {:.2} Hz: {l10:+.4} dBFS, expected about -6.5",
+            freqs[k10]
+        );
+        assert!(
+            (r10 - (-16.5)).abs() < 0.25,
+            "right at {:.2} Hz: {r10:+.4} dBFS, expected about -16.5",
+            freqs[k10]
+        );
+        assert!(
+            ((l10 - r10) - 10.0).abs() < 0.1,
+            "the L/R differential must survive the taper, got {:+.4} dB",
+            l10 - r10
+        );
+        // 20 Hz: the taper is fully open and the common +5 dB is back.
+        let k20 = nearest(20.0);
+        let l20 = 20.0 * hl[k20].norm().log10();
+        let r20 = 20.0 * hr[k20].norm().log10();
+        assert!(
+            (l20 - (-1.5)).abs() < 0.25,
+            "left at {:.2} Hz: {l20:+.4} dBFS, expected about -1.5",
+            freqs[k20]
+        );
+        assert!(
+            (r20 - (-11.5)).abs() < 0.25,
+            "right at {:.2} Hz: {r20:+.4} dBFS, expected about -11.5",
+            freqs[k20]
+        );
+        // This pair's sub-20 Hz common transition is the hardest IGD case here: the
+        // search cannot reach its 1 µs target at the 16,384-tap geometry and returns
+        // the n_taps/2 cap (measured 1.41 µs), still far inside the 35 µs dichotic spec.
+        let igd = crate::stereo::measure_interaural_group_delay(
+            &pm_l.ir,
+            &pm_r.ir,
+            48000,
+            crate::stereo::IGD_BAND_LO_HZ,
+            crate::stereo::IGD_BAND_HI_HZ,
+        )
+        .expect("igd");
+        assert!(
+            igd.max_igd_us < 5.0 && !igd.exceeds_threshold,
+            "tapered pair IGD {:.4} µs",
+            igd.max_igd_us
+        );
+    }
+
+    /// The `mc > 1e-18` guard is not dead. The public API only requires `headroom_db` to
+    /// be finite (`main.rs` checks no range), and a very negative headroom puts every
+    /// common-magnitude bin below the guard, where the differential ratio would be a
+    /// ratio of nothing.
+    #[test]
+    fn the_silent_common_magnitude_guard_is_reachable_through_the_public_api() {
+        let left_ctrl = [(20.0, 0.0), (1000.0, 6.0), (20000.0, 6.0)];
+        let right_ctrl = [(20.0, 0.0), (1000.0, 0.0), (20000.0, 0.0)];
+        let headroom_db = -400.0;
+        let (l, r, _) = synthesize_stereo_phase_matched_ir(
+            &left_ctrl,
+            &right_ctrl,
+            48000,
+            4096,
+            1024,
+            128,
+            headroom_db,
+            false,
+            18.0,
+        )
+        .expect("silent common magnitude");
+        // The hottest bin is +6 dB on the left and 0 dB on the right; the shared preamp
+        // is headroom - max_boost = -406 dB, so the geometric mean is -403 dBFS there.
+        let hottest_mc = 10f64.powf((0.5 * (6.0 + 0.0) - 406.0) / 20.0);
+        assert!(
+            hottest_mc < 1e-18 && hottest_mc > 0.0,
+            "guard precondition failed: hottest common magnitude {hottest_mc:e}"
+        );
+        assert!(
+            (l.preamp_db - (-406.0)).abs() < 1e-9,
+            "shared preamp {}",
+            l.preamp_db
+        );
+        // With the ratio suppressed both channels must carry the common response exactly.
+        assert_eq!(l.ir, r.ir, "the guard must leave both channels on M_c");
+        assert!(l.ir.iter().all(|v| v.is_finite()));
+        assert!(r.ir.iter().all(|v| v.is_finite()));
     }
 }

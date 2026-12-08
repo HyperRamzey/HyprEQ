@@ -12,8 +12,9 @@
 //!
 //! * queries are clamped to `[f_nodes[0], f_nodes[-1]]` **before** the `log10`, so
 //!   DC and everything above the top knot read the end-slope value instead of
-//!   extrapolating (the FIR target at bin 0 is then overwritten with the first
-//!   knot's gain by the caller — see `ir.rs`).
+//!   extrapolating (the caller then multiplies the mono FIR target by the
+//!   low-frequency taper, which is zero at DC, so the realised DC correction is
+//!   0 dB — see `eval_target_db` in `ir.rs`).
 //! * the interval index is `searchsorted(…, side="right") - 1` clipped to
 //!   `[0, n-2]`, so a query exactly on an interior knot takes the interval *above*
 //!   it, and both Hermite blends agree there.

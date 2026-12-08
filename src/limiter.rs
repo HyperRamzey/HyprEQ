@@ -122,7 +122,23 @@ pub const MAX_LOOKAHEAD_MS: f64 = 2.0;
 pub const DEFAULT_LOOKAHEAD_MS: f64 = 2.0;
 
 /// Ceiling the UI and CLI start with, dBTP.
-pub const DEFAULT_CEILING_DB: f64 = -3.0;
+///
+/// -1 dBTP is the delivery limit, not a conservative guess. EBU R 128-2023, *Loudness
+/// normalisation and permitted maximum level of audio signals*, states that the True
+/// Peak Level of a programme "shall not exceed -1 dBTP ... during production (linear
+/// audio)", measured with a meter compliant with ITU-R BS.1770 and EBU Tech 3341 (the
+/// stated measurement tolerance is ±0.3 dB for signals band-limited to 20 kHz). EBU
+/// Tech 3343-2023 repeats the same limit for generic PCM. R 128 itself allows lower
+/// permitted maxima for different distribution systems and data-reduction rates and
+/// points to EBU Tech 3344 for those — which is why the ceiling is a CLI option rather
+/// than a constant in the render path.
+///
+/// The limiter aims [`Cfg::guard_db`] below this number (the side chain's under-read
+/// plus [`GAIN_SLEW_GUARD_DB`]), so a default render lands around -1.04 dBTP rather
+/// than exactly on -1.00. That is inside the standard's tolerance, and it is what a
+/// hard ceiling costs: the gain is chosen conservatively enough that the delivered
+/// peak cannot cross the line.
+pub const DEFAULT_CEILING_DB: f64 = -1.0;
 
 /// Side-chain over-sampling ratio the UI and CLI start with.
 ///
@@ -220,8 +236,10 @@ impl Default for Cfg {
             // render is not bit-transparent, and it is `latency_samples` longer than the
             // source. `enable: false` still gives the bit-exact path, hash and all.
             enable: true,
-            // -3 dBTP: below the -1 that a delivery spec asks for, with room for the
-            // ~0.1 dB of new inter-sample peak that the gain movement itself creates.
+            // -1 dBTP: the EBU R 128 delivery maximum. The guard (0.04 dB at the
+            // default x8 side chain) aims the gain just below it, so the delivered
+            // peak lands near -1.04 dBTP — inside the standard's ±0.3 dB measurement
+            // tolerance, and below the ceiling rather than on it.
             ceiling_db: DEFAULT_CEILING_DB,
             // x8, not the meter's x4: the printed ITU bank has no transition band and no
             // peak refinement, and reads up to 0.6 dB low on a crest between grid points.
@@ -1351,8 +1369,8 @@ mod tests {
         assert_eq!(Cfg::default().ratio, DEFAULT_RATIO);
 
         // 0.02 dB the meter cannot see at 8x, plus 0.02 dB of gain slew. At the meter's 4x
-        // the same expression is 0.62 dB, and a file limited to -3 dBTP would land near
-        // -3.62 instead of -3.04: the same ceiling, asked for, half a dB further down.
+        // the same expression is 0.62 dB, and a file limited to -1 dBTP would land near
+        // -1.62 instead of -1.04: the same ceiling, asked for, half a dB further down.
         let g = Cfg::default().guard_db();
         assert!(
             (g - 0.04).abs() < 1e-12,
@@ -1362,6 +1380,83 @@ mod tests {
         let lat = Cfg::default().latency_samples(48_000);
         assert_eq!(lat, 96 + Ratio::X8.report_delay());
         assert!(lat > 96, "the interpolator's own delay went missing");
+    }
+
+    /// The shipped default is the delivery limit, not a conservative guess: EBU R 128-2023
+    /// says a programme's True Peak Level shall not exceed -1 dBTP in the production of
+    /// linear audio (measured per ITU-R BS.1770 and EBU Tech 3341; EBU Tech 3343 repeats
+    /// it for generic PCM). The CLI and GUI inherit this constant, so pinning it here pins
+    /// the default they ship.
+    #[test]
+    fn the_default_ceiling_is_the_ebu_r128_delivery_maximum() {
+        assert_eq!(DEFAULT_CEILING_DB, -1.0, "the shipped default moved");
+        assert_eq!(Cfg::default().ceiling_db, DEFAULT_CEILING_DB);
+        assert!(
+            Cfg::default().validate().is_ok(),
+            "the default ceiling must be inside the validator's range"
+        );
+    }
+
+    /// A near-full-scale tone reaches the default ceiling with about one decibel of gain
+    /// reduction, not the three a -3 dBTP default took. That difference is the whole
+    /// content of the default change: at -3 dBTP the limiter did 2 dB of work on any file
+    /// peaking near full scale that the delivery limit never asked for.
+    ///
+    /// Measured before the change (default -3.0 dBTP): 2.975 dB of reduction, output
+    /// -3.040 dBTP. Measured after (default -1.0 dBTP): 0.961 dB, output -1.040 dBTP.
+    /// The steady-state aim moved exactly 2.000 dB (the guard is unchanged); the peak
+    /// reduction differs by 2.014 dB because the one-pole attack meets the tone's onset
+    /// from a different depth. The emitted bytes are also read by an independent x32
+    /// meter, so the ceiling claim does not rest on the limiter's own detector.
+    ///
+    /// Sabotage: set `DEFAULT_CEILING_DB` back to -3.0 and both the pin above and the
+    /// gain-reduction assertion below fail (the latter reporting 2.975 dB).
+    #[test]
+    fn a_near_full_scale_tone_reaches_the_default_ceiling_with_one_db_of_reduction() {
+        // 997 Hz at 0.99 amplitude: -0.087 dBTP, in-band, so every true-peak meter
+        // agrees on the peak and the signal has to be limited.
+        const FREQ: f64 = 997.0;
+        let x: Vec<f64> = (0..48_000)
+            .map(|i| 0.99 * (std::f64::consts::TAU * FREQ * i as f64 / FS).sin())
+            .collect();
+        let c = Cfg::default();
+        let (out, r) = run(c, std::slice::from_ref(&x), 512);
+
+        let mut meter = TruePeak::new(Ratio::X32, 1);
+        meter.push_ch(0, &out[0]);
+        meter.drain();
+        let measured = meter.dbtp();
+        let allowed = c.ceiling_db + c.guard_db() + Ratio::X32.worst_overread_db();
+        assert!(
+            measured <= allowed,
+            "delivered tone measures {measured:+.3} dBTP, above the {:.2} dBTP ceiling \
+             plus its {:.3} dB guard and the meter's {:.3} dB over-read",
+            c.ceiling_db,
+            c.guard_db(),
+            Ratio::X32.worst_overread_db()
+        );
+        assert!(
+            r.post_dbtp <= c.ceiling_db,
+            "the limiter's own detector reports {:.3} dBTP against a {:.2} dBTP ceiling",
+            r.post_dbtp,
+            c.ceiling_db
+        );
+        assert!(
+            (0.5..1.5).contains(&r.max_gain_reduction_db),
+            "a near-full-scale tone took {:.3} dB of gain reduction at the default \
+             ceiling (pre {:.3} dBTP, post {:.3} dBTP, independent {:.3} dBTP); the \
+             honest answer is about 0.95 dB",
+            r.max_gain_reduction_db,
+            r.pre_dbtp,
+            r.post_dbtp,
+            measured
+        );
+        assert!(
+            r.post_dbtp > c.ceiling_db - c.guard_db() - 0.1,
+            "the limiter is squashing the tone to {:.3} dBTP against a {:.2} dBTP ceiling",
+            r.post_dbtp,
+            c.ceiling_db
+        );
     }
 
     #[test]

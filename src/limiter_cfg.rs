@@ -169,9 +169,9 @@ mod tests {
     fn report() -> Report {
         Report {
             pre_dbtp: -0.35,
-            post_dbtp: -3.04,
-            max_gain_reduction_db: 2.69,
-            ceiling_db: -3.0,
+            post_dbtp: -1.04,
+            max_gain_reduction_db: 0.69,
+            ceiling_db: -1.0,
             guard_db: 0.04,
             effective_lookahead_ms: 2.0,
             requested_lookahead_ms: 2.0,
@@ -182,8 +182,8 @@ mod tests {
             release_ms: 900.0,
             link_transient: 1.0,
             link_release: 0.75,
-            transient_reduction_db: 2.69,
-            release_reduction_db: 1.10,
+            transient_reduction_db: 0.69,
+            release_reduction_db: 0.20,
             release_frames: 1234,
             ratio: Ratio::X16,
             engaged_frames: 5678,
@@ -198,18 +198,18 @@ mod tests {
             fs: 48000,
             duration_s: 2.0,
             ratio: Ratio::X16,
-            sample_peak_dbfs: -3.1,
-            per_channel_sample_dbfs: vec![-3.1, -6.0],
-            true_peak_dbtp: -3.04,
-            per_channel_dbtp: vec![-3.04, -5.9],
+            sample_peak_dbfs: -1.1,
+            per_channel_sample_dbfs: vec![-1.1, -4.0],
+            true_peak_dbtp: -1.04,
+            per_channel_dbtp: vec![-1.04, -3.9],
             itu_ratio: Ratio::X4,
-            itu_dbtp: -3.21,
-            itu_per_channel_dbtp: vec![-3.21, -6.1],
+            itu_dbtp: -1.21,
+            itu_per_channel_dbtp: vec![-1.21, -4.1],
             rms_dbfs: -14.2,
             per_channel_rms_dbfs: vec![-14.2, -17.2],
-            crest_tp_db: 11.16,
-            crest_sample_db: 11.1,
-            meter_peak_hold_dbfs: -3.1,
+            crest_tp_db: 13.16,
+            crest_sample_db: 13.1,
+            meter_peak_hold_dbfs: -1.1,
             meter_param: 0.48,
         }
     }
@@ -218,7 +218,10 @@ mod tests {
     fn defaults_match_the_reference_cli() {
         let a = TpArgs::default();
         assert_eq!(a.ratio, "x16");
-        assert_eq!(a.ceiling_db, -3.0);
+        // The CLI starts at the EBU R 128 delivery maximum; the constant's own doc
+        // carries the citation, and the limiter tests pin the literal value.
+        assert_eq!(a.ceiling_db, -1.0);
+        assert_eq!(a.ceiling_db, DEFAULT_CEILING_DB);
         assert_eq!(a.lookahead_ms, 2.0);
         assert_eq!(a.attack_ms, 60.0);
         assert_eq!(a.release_ms, 900.0);
@@ -298,7 +301,7 @@ mod tests {
     }
 
     /// The expected block is this program's output pasted, not retyped.
-    const EXPECTED: &str = "  Side-Chain / Ratio  : x16 (16-phase Kaiser polyphase (51 taps/phase) + peak refinement)\n  Ceiling / Guard     : -3.00 dBTP (aim guard -0.04 dB | >0.45 fs band caveat +0.30 dB)\n  Lookahead / Latency : 2.00 ms eff (2.00 ms req) | 104 samples (2.17 ms), ramp 30 frames\n  Two-Stage Envelope  : Slow 60.0/900.0 ms (link 75%) | Transient 25.0 ms rel (link 100%)\n  Limiter Pre -> Post : -0.350 -> -3.040 dBTP (x16) | Independent x16: -3.040 dBTP | ITU x4: -3.210 dBTP | Within ceiling: True\n  Gain Reduction      : Max 2.690 dB (Transient 2.690 dB, Slow 1.100 dB) | Engaged: 5,678 frames (Slow hold: 1,234)";
+    const EXPECTED: &str = "  Side-Chain / Ratio  : x16 (16-phase Kaiser polyphase (51 taps/phase) + peak refinement)\n  Ceiling / Guard     : -1.00 dBTP (aim guard -0.04 dB | >0.45 fs band caveat +0.30 dB)\n  Lookahead / Latency : 2.00 ms eff (2.00 ms req) | 104 samples (2.17 ms), ramp 30 frames\n  Two-Stage Envelope  : Slow 60.0/900.0 ms (link 75%) | Transient 25.0 ms rel (link 100%)\n  Limiter Pre -> Post : -0.350 -> -1.040 dBTP (x16) | Independent x16: -1.040 dBTP | ITU x4: -1.210 dBTP | Within ceiling: True\n  Gain Reduction      : Max 0.690 dB (Transient 0.690 dB, Slow 0.200 dB) | Engaged: 5,678 frames (Slow hold: 1,234)";
 
     #[test]
     fn report_block_matches_the_reference_wording() {
@@ -311,13 +314,13 @@ mod tests {
     fn report_says_false_when_the_independent_check_disagrees() {
         let cfg = TpArgs::default().to_cfg().unwrap();
         let mut rep = report();
-        rep.post_dbtp = -3.040; // the limiter believes it is done and within ceiling (-3.0)
+        rep.post_dbtp = -1.040; // the limiter believes it is done and within ceiling (-1.0)
         let mut post = self::post();
-        post.true_peak_dbtp = -2.0; // but the independent pass says otherwise
+        post.true_peak_dbtp = -0.5; // but the independent pass says otherwise
         let lines = limiter_report_lines(&rep, &post, &cfg, 48000);
         assert!(lines[4].contains("Within ceiling: False"), "{}", lines[4]);
         assert!(
-            lines[4].contains("-0.350 -> -3.040 dBTP"),
+            lines[4].contains("-0.350 -> -1.040 dBTP"),
             "pre/post must both show: {}",
             lines[4]
         );

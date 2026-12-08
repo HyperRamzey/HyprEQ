@@ -386,23 +386,28 @@ untouched while bypassing a notch an octave away, which is the whole behaviour.
   the reference level on either regularizing path; shaping after the shrink; printing the block
   before the model banner; accepting `--notch-mode SAFE` the way the library tolerates it; and
   reporting a worst knot when nothing moved.
-- End to end on a shipped model, measured after the level reference and the integral smoother
-  landed: `--regularize auto` on `dt770_80` estimates a **4.27 dB** knee, moves **33 of 128**
-  knots, the largest **−4.16 dB @ 3703 Hz** — the measurement there sits 4.87 dB *below* unity and
-  the shipped curve asks +4.26 dB to fill it, which is the notch-chase the flag exists to refuse.
-  The largest walk-back of a *cut* on any shipped model is 0.78 dB (JBL 770NC at 8481 Hz), and
-  FT1 Pro's is 0.40 dB. `--regularize off` writes the same bytes as before the flag existed.
+- End to end on a shipped model, measured after the review fixes: `--regularize auto` on
+  `dt770_80` estimates the **3.00 dB** floor knee (one-sided q90 = 1.14 dB), moves **189 of 479**
+  bins, the largest **−3.83 dB @ 3726 Hz** — the measurement there sits below unity and the
+  shipped curve would ask a boost to fill it, which is the notch-chase the flag exists to refuse.
+  Per-model moved counts are JBL 770NC 288/479, DT 770 189/479, FT1 Pro 230/479, G733 221/479 and
+  HD 598 250/479; largest shifts −2.35 @ 5347 Hz, −3.83 @ 3726, −2.71 @ 9123, −0.33 @ 4064 and
+  −0.41 @ 20. `--regularize off` reproduces the plain derivation bit for bit.
 
-**The symmetry decision, stated.** The shrink is symmetric in its closed-form formulation: a band the load discredits is moved
-toward 0 dB whether it is a boost or a cut. While Gómez-Bolaños, Mäkivirta & Pulkki (JAES 64(10), 2016) explicitly motivates
-regularization by the perceptual asymmetry between peaks and notches ("inversion cannot treat peaks and notches as being perceptually
-equivalent. Notch inversion can create high-Q resonances that can be very unpleasant... limiting the inversion of notches in a
-perceptually acceptable manner"), their published formulation defines a frequency-dependent notch-only regularization
+**The one-sided decision, stated.** The shrink is one-sided: a band the measurement supports below its smoothed curve (a dip that
+would need a boost) is walked toward 0 dB, while a narrow peak above the smoothed curve is minimum-phase, invertible, and is cut in
+full. Gómez-Bolaños, Mäkivirta & Pulkki (JAES 64(10), 2016) explicitly motivate regularization by the perceptual asymmetry between
+peaks and notches ("inversion cannot treat peaks and notches as being perceptually equivalent. Notch inversion can create high-Q
+resonances that can be very unpleasant... limiting the inversion of notches in a perceptually acceptable manner"), and their
+published formulation defines a frequency-dependent notch-only regularization
 $\sigma(\omega) = \max(0, \tilde{H}(\omega) - |H(\omega)|)$. Classical formulations
 (Norcross, Kirkeby, pyfar's `RegularizedSpectrumInversion`, AKtools' `AKffdInverseFilter`) operate symmetrically on transfer function
-power. In HyprEQ, symmetric deviation shrinkage is an intentional design choice for headphone EQ: the argument for managing
-boosts (headroom, noise floor, true peak) is critical, while cuts do not pose headroom
-risks. The measurements show that under `auto`, boosts are walked back by up to 4.16 dB and cuts by at most 0.78 dB.
+power, but the headphone-EQ headroom argument runs the other way: peak cuts are safe, while filling narrow dips spends headroom on
+features the headphone may not have. HyprEQ's earlier symmetric `|residual|` was a deviation from the cited sign, not a design
+choice worth keeping — it walked back safe peak cuts — and the one-sided form is now the shipped behavior.
+The one place a sign-free statistic is still required is the stereo trim: its input is the signed
+`L − R` shape, whose sign is only which ear was written first, so `deviation_symmetric` is used there
+to keep the trim exactly antisymmetric under swapping the ears. The correction path never calls it.
 
 **What did not ship: the figure overlay.** The acceptance list asked for a panel drawing auto and
 off together. That item was substituted, not implemented, and the reason is scope on this turn,

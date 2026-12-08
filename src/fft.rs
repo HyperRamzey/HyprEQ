@@ -213,6 +213,30 @@ pub fn interp(x: f64, xp: &[f64], fp: &[f64]) -> f64 {
 }
 
 /// Slice-aware [`interp`] over a query grid.
+///
+/// ## Convention: piecewise linear in whatever coordinate the caller supplies
+///
+/// This is `np.interp` applied elementwise: the result is a straight line in
+/// `(xp, fp)` between adjacent knots, with NumPy's end clamping and duplicate-knot
+/// rule. It is **not** frequency-aware and never takes a logarithm itself — the axis
+/// is whatever the caller passes, and the two uses in this crate are deliberate:
+///
+/// * **Linear-in-Hz** (`xp` and `x` are frequencies in Hz). This is the convention for
+///   data measured on the uniform FFT grid ([`rfftfreq`]): `main.rs` resamples
+///   calibration and raw curves onto the solver's Hz grid, and `plot.rs` resamples an
+///   unwrapped phase curve and a measured magnitude onto its Hz plotting grid. A
+///   straight line between two FFT bins is the honest reading of linear-frequency data.
+/// * **Linear-in-log10(Hz)** (`fixture.rs` pre-transforms both axes with `log10` before
+///   calling). This is how a calibration curve gets log-frequency interpolation from
+///   the same primitive.
+///
+/// Correction and target curves use [`crate::pchip::pchip_log_interp`] instead: a
+/// monotone cubic in log frequency, chosen so a smooth target does not acquire the
+/// corners or overshoot a piecewise-linear join would add. The two conventions coexist
+/// on purpose — this one answers "what does the linear-frequency data say at this
+/// point", the PCHIP one answers "what does the correction curve say at this frequency"
+/// — and changing a caller from one to the other changes the curve between knots. That
+/// is why the choice is stated here rather than left implicit in the call sites.
 #[must_use]
 pub fn interp_grid(x: &[f64], xp: &[f64], fp: &[f64]) -> Vec<f64> {
     x.iter().map(|&v| interp(v, xp, fp)).collect()

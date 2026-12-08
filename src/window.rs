@@ -1,20 +1,11 @@
-//! Window and filter math: the Modified Bessel function `I0`, the Kaiser shape
-//! parameter, and the half-Kaiser tail that caps the truncation discontinuity of a
-//! truncated FIR.
+//! Window and filter math: the Modified Bessel function `I0`, the Kaiser low-pass
+//! design relation, and the half-Kaiser tail that caps the truncation discontinuity
+//! of a truncated FIR.
 //!
-//! `I0` is computed here rather than taken from a table because the two call sites
-//! need different things and `hypreq.py` reproduces both:
-//!
-//! * [`i0`] is the **scalar** power series — the loop the polyphase true-peak bank
-//!   in [`crate::tp`] runs once per phase per tap.
-//! * `i0_vec` is the **element-wise** series capped at 64 terms, which is what
-//!   the half-Kaiser tail of a 65 536-tap IR is built from. The cap is not an
-//!   optimisation: it bounds the worst case (`I0(18)` needs ~30 terms) so the
-//!   window cannot spin on a pathological `beta`.
-//!
-//! Both accumulate in `f64` and stop at the same relative criterion
-//! (`term > 1e-18 · partial sum`), so the two agree bit-for-bit wherever both are
-//! defined; the test below asserts it rather than assuming it.
+//! [`i0`] is the scalar power series the polyphase true-peak bank in [`crate::tp`]
+//! runs once per phase per tap, and the half-Kaiser tail calls it once per fade to
+//! normalise the window. It accumulates in `f64` and stops at the same relative
+//! criterion as the Python reference (`term > 1e-18 · partial sum`).
 
 /// Modified Bessel function of the first kind, order 0 (scalar power series).
 #[must_use]
@@ -31,37 +22,19 @@ pub fn i0(x: f64) -> f64 {
     s
 }
 
-/// Element-wise [`i0`], term loop capped at 64 like `hypreq.py`'s array path.
-#[cfg(test)]
-#[must_use]
-pub fn i0_vec(x: &[f64]) -> Vec<f64> {
-    let mut res = vec![1.0f64; x.len()];
-    let mut term = vec![1.0f64; x.len()];
-    let half_x_sq: Vec<f64> = x.iter().map(|v| (0.5 * v) * (0.5 * v)).collect();
-    for k in 1..=64usize {
-        let kk = (k * k) as f64;
-        let mut done = true;
-        for ((t, h), r) in term.iter_mut().zip(&half_x_sq).zip(&mut res) {
-            *t *= h / kk;
-            *r += *t;
-            if *t > 1e-18 * *r {
-                done = false;
-            }
-        }
-        if done {
-            break;
-        }
-    }
-    res
-}
-
-/// Kaiser window shape parameter for `att_db` stop-band attenuation.
+/// Kaiser window shape parameter for a low-pass stop-band **specification** `att_db`.
 ///
 /// Kaiser 1974, as given in Oppenheim & Schafer, *Discrete-Time Signal Processing*,
-/// section 7.5. This is the crate's only copy: the true-peak bank in [`crate::tp`] calls
-/// it with [`crate::tp::STOPBAND_DB`] and the FIR tail calls it with the tail's own
-/// attenuation, and
-/// the two are meant to agree to the last bit.
+/// section 7.5: for a Kaiser-windowed low-pass filter **of a given length and transition
+/// width**, the stop-band attenuation the design targets maps to the window shape by
+/// `beta = 0.1102·(att_db - 8.7)` above 50 dB. It is a design rule, not a property of the
+/// samples of a bare window: a lone half-Kaiser fade has no transition band, and its
+/// terminal weight is `1/I0(beta)` (see [`half_kaiser_tail_apply`]).
+///
+/// The true-peak bank in [`crate::tp`] calls this with [`crate::tp::STOPBAND_DB`]. The FIR
+/// tails do **not** call it: `main.rs` passes fixed betas (18.0 offline, 16.0 real-time)
+/// and only inverts this relation through [`kaiser_atten_db_from_beta`] to print a
+/// design-equivalent figure.
 #[must_use]
 pub fn kaiser_beta(att_db: f64) -> f64 {
     if att_db > 50.0 {
@@ -73,9 +46,16 @@ pub fn kaiser_beta(att_db: f64) -> f64 {
     }
 }
 
-/// Stop-band attenuation implied by a Kaiser `beta`, inverting the `beta > 50`
-/// branch — the number `hypreq.py` prints next to the tail as the "Kaiser formula"
-/// dB figure (`beta / 0.1102 + 8.7`).
+/// Stop-band attenuation **specification** implied by a Kaiser `beta`, inverting the
+/// `beta > 50` branch of [`kaiser_beta`]: `beta / 0.1102 + 8.7`.
+///
+/// This is the number `main.rs` prints next to the tail as the "low-pass design equivalent"
+/// dB figure.
+/// It is the attenuation a low-pass design with a chosen length and transition width would
+/// target — **not** what the half-Kaiser fade achieves. The fade's terminal weight is
+/// `1/I0(beta)` ≈ −135.87 dB at beta 18 and −119.02 dB at beta 16, and the reported
+/// truncation floor is that weight times the unwindowed tail level. The two figures differ
+/// by roughly 36 dB and must not be quoted interchangeably.
 #[must_use]
 pub fn kaiser_atten_db_from_beta(beta: f64) -> f64 {
     beta / 0.1102 + 8.7
@@ -88,6 +68,14 @@ pub fn kaiser_atten_db_from_beta(beta: f64) -> f64 {
 /// place. This is what turns the −100 dB-class step discontinuity at the truncation
 /// point into a taper, and it is the difference between the reported "unwindowed"
 /// and "windowed" decay floors at the end of the IR.
+///
+/// What the fade actually guarantees is the window weight, not the low-pass design
+/// figure [`kaiser_atten_db_from_beta`] prints: the last sample of the fade keeps
+/// `I0(beta·sqrt(1 - ((tail-1)/tail)²)) / I0(beta)` of the unwindowed tail — about
+/// −135.7 dB for beta 18 with an 8,192-tap fade and −118.5 dB for beta 16 with 2,048
+/// taps — while the window edge tends to `1/I0(beta)` (−135.87 / −119.02 dB). The
+/// achieved dBFS floor is the unwindowed tail level plus the local weight, which is
+/// why the report prints both floors rather than one "attenuation" number.
 ///
 /// The window is normalised by [`i0`] at `beta` (scalar), matching the Python, so
 /// the first sample of the tail is multiplied by exactly `1.0` up to rounding.
@@ -131,15 +119,43 @@ mod tests {
             "{}",
             i0(18.0)
         );
+        // More scipy.special.i0 references, spanning the small-argument series and the
+        // betas the Kaiser fades use. The vector path this used to be checked against is
+        // gone: the tail is built from the scalar series, so the scalar is what is pinned.
+        for (x, want) in [
+            (0.25, 1.015_686_141_223_608),
+            (0.5, 1.063_483_370_741_323_6),
+            (1.5, 1.646_723_189_772_890_7),
+            (2.0, 2.279_585_302_336_067),
+            (10.0, 2_815.716_628_466_254),
+            (16.0, 893_446.227_920_105),
+        ] {
+            assert!(rel_err(i0(x), want) < 1e-14, "i0({x}) = {}", i0(x));
+        }
     }
 
+    /// The number printed beside the tail as the "low-pass design equivalent" is a
+    /// low-pass design specification, not the fade's attenuation. Pin what the fade
+    /// actually does so the two cannot be quoted interchangeably again.
     #[test]
-    fn scalar_and_vector_series_agree() {
-        let xs: Vec<f64> = (0..40).map(|i| i as f64 * 0.5).collect();
-        let v = i0_vec(&xs);
-        for (&x, &w) in xs.iter().zip(&v) {
-            let s = i0(x);
-            assert!((w - s).abs() <= 1e-12 * s, "x={x}: {w} vs {s}");
+    fn the_half_kaiser_terminal_weight_is_one_over_i0_not_the_lowpass_design_figure() {
+        for (beta, tail, expect_db) in [
+            (18.0, 8192usize, -135.702_675_765_220_f64),
+            (16.0, 2048usize, -118.486_882_884_349_f64),
+        ] {
+            let mut ir = vec![1.0f64; tail];
+            half_kaiser_tail_apply(&mut ir, tail, beta);
+            let last_db = 20.0 * ir[tail - 1].log10();
+            assert!(
+                (last_db - expect_db).abs() < 1e-9,
+                "beta {beta}, tail {tail}: terminal weight {last_db:.6} dB, expected {expect_db:.6}"
+            );
+            let design = kaiser_atten_db_from_beta(beta);
+            assert!(
+                design - last_db > 30.0,
+                "the low-pass design figure ({design:.2} dB) must not be quoted as the fade \
+                 floor ({last_db:.2} dB)"
+            );
         }
     }
 

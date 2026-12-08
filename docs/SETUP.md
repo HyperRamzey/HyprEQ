@@ -296,23 +296,23 @@ byte for byte. What it does is arithmetic, so the rules are numbers:
   `D = S·G`, which makes it `G_reg = (|S|²G + β) / (|S|² + β)`. That is algebraically the same
   expression, and `shrinking_a_plain_inversion_is_the_same_as_inverting_the_target` asserts the
   two paths agree to 1e-9 rather than trusting the derivation.
-- The knee sits at **3 dB** of deviation because the shipped measurements put it there: median
-  deviation 0.06 / 0.32 / 0.34 dB on the FT1 Pro, JBL 770NC and DT 770 Pro, worst bands 3.6 to
-  8.4 dB at 3.7 kHz and 8–17 kHz. Steepness is 8 (about one order of magnitude of `β` per 1.25 dB
-  of deviation) because `β` has to be three orders below `|S|²` to be invisible on a trusted band
-  and above it to be decisive on a wild one, and a gentler knee either shaves real corrections or
-  fails to bypass the notch.
+- The knee sits at **3 dB** of deviation because the shipped measurements put it there: the
+  one-sided median deviation on the raw capture grids is 0.010 / 0.096 / 0.052 dB for the FT1
+  Pro, JBL 770NC and DT 770 Pro (resampled to 1/48 oct: 0.0078 / 0.0367 / 0.0200 dB), and the
+  worst bands are 3.8 to 5.6 dB at 3.8 kHz and between 8 and 20 kHz. Steepness is 8 (about one
+  order of magnitude of `β` per 1.25 dB of deviation) because `β` has to be three orders below
+  `|S|²` to be invisible on a trusted band and above it to be decisive on a wild one, and a
+  gentler knee either shaves real corrections or fails to bypass the notch.
 - `auto` reads the **90th percentile** of the deviation, times 1.3, floored at 3 dB. Not a median
   or a MAD: the deviation of a real curve is near zero almost everywhere with a sparse tail, so
   a central statistic reads ~0 on every curve (measured MAD: 0.00 on a flat curve *and* on one
   with a 12 dB notch), and a lone notch must not raise the knee and negotiate its way out of
   being bypassed.
-- The deviation is smoothed **once** (half-octave residual, then 1/6-octave on its magnitude,
+- The deviation is smoothed **once** (half-octave residual, then 1/6-octave on its positive part,
   both by the weighted integral above).
   Smoothing it a second time when looking it up at a knot frequency erases the narrow features
   it exists to find — measured: a 10 dB coupler notch's peak went from 3.5 dB to 1.8 dB and
-  stopped being bypassed. `regularized_curve` interpolates the deviation, it does not re-filter
-  it.
+  stopped being bypassed. `beta_at_freqs` interpolates the deviation, it does not re-filter it.
 
 **Per-ear correction (`--stereo`, `src/stereo.rs`).** Unreferenced by the oracle, `off` by default,
 and `report` byte-identical on both the report's filter and the audio. The quantities:

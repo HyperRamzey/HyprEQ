@@ -1,12 +1,29 @@
 //! Global curvature-constrained box-QP regularizer on a uniform log-frequency grid.
 //!
 //! Minimizes:
-//! `J(q) = sum_k w_k phi_gamma(q_k - r_k) + lambda_0 sum_k (q_k - a_k)^2 + lambda_2 sum_k (Delta^2 q_k)^2`
-//! subject to `q_min_k <= q_k <= q_max_k`, where `Delta^2 q_k = q_{k+1} - 2 q_k + q_{k-1}`
-//! operates in log2-frequency (octave) space and
+//! `J(q) = sum_k w_k phi_gamma(q_k - r_k) + lambda_0 sum_k (q_k - a_k)^2 + sum_i c_i (Delta^2 q_i)^2`
+//! subject to `q_min_k <= q_k <= q_max_k`, where `Delta^2 q_i = q_{i+1} - 2 q_i + q_{i-1}` and
 //! `phi_gamma(e) = gamma * e^2` for `e > 0` (residual post-EQ peak above target) else `e^2`
 //! (residual dip/notch below target).
 //!
+//! * The data weight is `w_k = 1 / (sigma_k^2 + sigma_floor^2)`. It deliberately carries no
+//!   ERB-density factor: weighting the likelihood by ERB log density made `lambda_0` look ten
+//!   times larger at 20 Hz than at 1 kHz and silently kept a frequency-dependent share of the
+//!   correction (measured: a constant +6 dB demand came out +5.26 dB at 20 Hz but +5.92 dB at
+//!   1 kHz). The perceptual weighting now lives in the prior, where it belongs: `c_i` is shaped
+//!   by the inverse ERB log density, i.e. smoothing is stronger where auditory filters are wide.
+//! * `lambda_0` is a uniform inverse-variance prior. Its relative pull on a trusted band is
+//!   `lambda_0 sigma^2 / (1 + lambda_0 sigma^2)`, independent of frequency (1.4 % at the default
+//!   effective sigma of about 0.84 dB — 0.78 dB measurement plus the 0.30 dB floor), and it
+//!   grows with `sigma`, so an uncertain band still falls back toward the anchor while a
+//!   trusted one does not.
+//! * `c_i = lambda_2 * (h_ref / h)^4 / E(f_i)` on a uniform grid of spacing `h` octaves, with
+//!   `E(f)` the ERB log density normalized to 1 at 1 kHz and `h_ref = 1/48` octave. The
+//!   `h^-4` factor makes the penalty a discretization of the same continuum curvature load at
+//!   any grid density (the data sum scales as `h^-1` and the per-bin second difference as
+//!   `h^3`, so their ratio is preserved only when the curvature coefficient scales as `h^-4`).
+//!   `lambda_2` is therefore quoted at the 1/48-octave reference grid; the `1/E` factor widens
+//!   smoothing toward low frequencies, where the ERB spans a larger fraction of an octave.
 //! * When `peak_penalty_ratio == 1.0` (the default), `phi_gamma(e) = e^2` is symmetric.
 //! * When `peak_penalty_ratio > 1.0`, positive post-EQ overshoot (`q_k - r_k > 0`) is penalized
 //!   more heavily than negative residual dips, reflecting Bücklein (JAES 29(3), pp. 126–131,
@@ -19,6 +36,16 @@
 //!
 //! Solved in O(K) per iteration via a single pentadiagonal LDL^T factorization paired with
 //! over-relaxed ADMM (`alpha = 1.6`), with zero external linear-algebra crates.
+
+/// Grid density at which [`GlobalFitConfig::lambda_2`] is quoted.
+///
+/// The Harman PPR grid (and every caller in this crate) is 48 bins per octave. The solver
+/// rescales the curvature load by `(1 / (bins_per_octave * h))^4` so that changing the grid
+/// density does not change the continuum problem being solved.
+pub const LAMBDA2_REFERENCE_BINS_PER_OCTAVE: f64 = 48.0;
+
+/// Reference second-difference spacing in octaves (`1/48`).
+const REFERENCE_STEP_OCTAVES: f64 = 1.0 / LAMBDA2_REFERENCE_BINS_PER_OCTAVE;
 
 /// Uniform log-frequency grid at `bins_per_octave` resolution (48 => Harman PPR grid).
 #[must_use]
@@ -47,12 +74,25 @@ pub fn uniform_log_grid(f_min_hz: f64, f_max_hz: f64, bins_per_octave: usize) ->
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GlobalFitConfig {
     /// Unity-anchor penalty (keeps uncertain regions near `anchor_db`, typically 0.0 dB).
+    ///
+    /// This load is uniform across bins; the data weight is `1 / sigma^2`, so the anchor's
+    /// relative pull is `lambda_0 * sigma^2 / (1 + lambda_0 * sigma^2)` — the same at every
+    /// frequency, and larger where the measurement is uncertain.
     pub lambda_0: f64,
-    /// Second-difference curvature penalty in octave space.
+    /// Second-difference curvature load, quoted at [`LAMBDA2_REFERENCE_BINS_PER_OCTAVE`].
+    ///
+    /// Internally the per-bin coefficient is `lambda_2 * (h_ref / h)^4 / E(f)`, where `h` is
+    /// the grid spacing in octaves and `E(f)` is the ERB log density normalized to 1 at
+    /// 1 kHz. The grid factor makes the penalty grid-invariant; the `1/E` factor makes the
+    /// smoothing load larger where ERBs are wide (low frequencies).
     pub lambda_2: f64,
     /// Variance floor `(dB)` preventing infinite weights where `sigma_total == 0`.
     pub sigma_floor_db: f64,
-    /// Scale per-bin weights by ERB log density (`(f / erb_hz(f)) / (1000 / erb_hz(1000))`).
+    /// Shape the curvature prior by inverse ERB log density (`erb_log_density(1000) /
+    /// erb_log_density(f)`), i.e. smooth more where the auditory filter spans more octaves.
+    ///
+    /// This no longer scales the data weights: the ERB density is a perceptual prior on
+    /// smoothness, not evidence that a bass measurement is less trustworthy.
     pub use_erb_weights: bool,
     /// Over-relaxation factor in `(1.0, 1.8)` for ADMM.
     pub admm_alpha: f64,
@@ -72,7 +112,7 @@ impl Default for GlobalFitConfig {
     fn default() -> Self {
         Self {
             lambda_0: 0.02,
-            lambda_2: 50.0,
+            lambda_2: 2.0,
             sigma_floor_db: 0.30,
             use_erb_weights: true,
             admm_alpha: 1.6,
@@ -170,20 +210,57 @@ impl PentadiagLdlt {
     }
 }
 
-fn build_system(w: &[f64], lam0: f64, lam2: f64, rho: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+/// Assemble the pentadiagonal system `w + lambda_0 + rho + D2^T diag(c) D2`.
+///
+/// `lam0` is per bin (the anchor load is currently uniform, but the solver no longer assumes
+/// it). `curv` is indexed by the *centre* bin of each second difference: the stencil at
+/// centre `i` contributes `curv[i] * (q_{i-1} - 2 q_i + q_{i+1})^2`, so the loop over
+/// `j = i - 1` reads `curv[j + 1]`.
+fn build_system(w: &[f64], lam0: &[f64], curv: &[f64], rho: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
     let k = w.len();
-    let mut d0: Vec<f64> = w.iter().map(|&wi| wi + lam0 + rho).collect();
+    let mut d0: Vec<f64> = (0..k).map(|i| w[i] + lam0[i] + rho).collect();
     let mut d1 = vec![0.0; k.saturating_sub(1)];
     let mut d2 = vec![0.0; k.saturating_sub(2)];
     for j in 0..k.saturating_sub(2) {
-        d0[j] += lam2;
-        d0[j + 1] += 4.0 * lam2;
-        d0[j + 2] += lam2;
-        d1[j] += -2.0 * lam2;
-        d1[j + 1] += -2.0 * lam2;
-        d2[j] += lam2;
+        let c = curv[j + 1];
+        d0[j] += c;
+        d0[j + 1] += 4.0 * c;
+        d0[j + 2] += c;
+        d1[j] += -2.0 * c;
+        d1[j + 1] += -2.0 * c;
+        d2[j] += c;
     }
     (d0, d1, d2)
+}
+
+/// Mean log-frequency spacing of the grid, in octaves.
+///
+/// The solver documents a uniform log-frequency grid, and every caller in this crate builds
+/// one with [`uniform_log_grid`]. The mean is used rather than the first interval so that a
+/// single duplicated or non-monotonic row cannot set the curvature scale for the whole system;
+/// invalid rows are skipped. An empty or degenerate grid falls back to the reference spacing.
+fn grid_step_octaves(f_hz: &[f64]) -> f64 {
+    let mut prev = f64::NAN;
+    let mut total = 0.0;
+    let mut count = 0usize;
+    for &hz in f_hz {
+        if !hz.is_finite() || hz <= 0.0 {
+            continue;
+        }
+        if prev.is_finite() {
+            let step = (hz / prev).log2();
+            if step.is_finite() && step > 0.0 {
+                total += step;
+                count += 1;
+            }
+        }
+        prev = hz;
+    }
+    if count == 0 {
+        REFERENCE_STEP_OCTAVES
+    } else {
+        total / count as f64
+    }
 }
 
 /// Solve the global curvature-constrained box-QP.
@@ -207,28 +284,32 @@ pub fn solve_global_qp(input: &GlobalFitInput, cfg: &GlobalFitConfig) -> Option<
     let lam2 = cfg.lambda_2.max(0.0);
     let floor_sq = cfg.sigma_floor_db.max(1e-4).powi(2);
 
+    // The data term is the measurement likelihood, so its weight is the inverse variance and
+    // nothing else. Multiplying it by ERB log density made `lambda_0` a frequency-dependent
+    // share of the correction: at 20 Hz the density is ~0.10, so the fixed anchor took ~12 %
+    // of a trusted demand while at 1 kHz it took ~1.4 %. The ERB weighting is perceptual and
+    // now lives in the curvature prior below.
     let mut w = Vec::with_capacity(k);
-    for (&f, &sig) in input.f_hz.iter().zip(&input.total_sigma_db) {
+    for &sig in &input.total_sigma_db {
         let var = if sig.is_finite() {
             sig * sig + floor_sq
         } else {
             1e12
         };
-        let erb_w = if cfg.use_erb_weights && f.is_finite() && f > 0.0 {
-            crate::psycho::erb_log_density(f)
-        } else {
-            1.0
-        };
-        w.push(erb_w / var);
+        w.push(1.0 / var);
     }
     // A bin with no measurement must leave the fit entirely. Leaving its error mapped to
     // `0.0` at full weight (as the rhs0 guard did on its own) is not neutral: it tells
     // the solver the hole measured exactly 0 dB deviation, and the fit then chases flat
     // right where nothing was measured. Zeroing the row weight drops the data term; the
-    // anchor and curvature terms legitimately still pass over the bin.
-    for (wi, &r) in w.iter_mut().zip(&input.raw_error_db) {
-        if !r.is_finite() {
-            *wi = 0.0;
+    // anchor goes with it, because a hole is not an anchor reading of 0 dB either — the
+    // curvature prior is what carries the curve across the gap. (A finite but uncertain
+    // row keeps its anchor: that is the case the anchor exists for.)
+    let mut lam0_k = vec![lam0; k];
+    for i in 0..k {
+        if !input.raw_error_db[i].is_finite() {
+            w[i] = 0.0;
+            lam0_k[i] = 0.0;
         }
     }
 
@@ -244,18 +325,41 @@ pub fn solve_global_qp(input: &GlobalFitInput, cfg: &GlobalFitConfig) -> Option<
         .collect();
     let rhs0: Vec<f64> = w
         .iter()
+        .zip(&lam0_k)
         .zip(&r_safe)
         .zip(&input.anchor_db)
-        .map(|((&wi, &ri), &ai)| {
+        .map(|(((&wi, &li), &ri), &ai)| {
             let a_safe = if ai.is_finite() { ai } else { 0.0 };
-            wi * ri + lam0 * a_safe
+            wi * ri + li * a_safe
         })
         .collect();
+
+    // Curvature load per *centre* bin, zero at the two ends (no second difference fits there).
+    // `(h_ref / h)^4` turns `lambda_2` — quoted at the 1/48-octave reference grid — into the
+    // coefficient that keeps the same continuum penalty at any uniform grid density; `1 / E`
+    // widens the load where the ERB spans more of an octave (low frequencies).
+    let step = grid_step_octaves(&input.f_hz);
+    let grid_scale = (REFERENCE_STEP_OCTAVES / step).powi(4);
+    let mut curv = vec![0.0; k];
+    for (i, &hz) in input
+        .f_hz
+        .iter()
+        .enumerate()
+        .take(k.saturating_sub(1))
+        .skip(1)
+    {
+        let shape = if cfg.use_erb_weights && hz.is_finite() && hz > 0.0 {
+            1.0 / crate::psycho::erb_log_density(hz)
+        } else {
+            1.0
+        };
+        curv[i] = lam2 * grid_scale * shape;
+    }
 
     // Fast path: unconstrained exact solve; return in 1 step if bounds and peak asymmetry
     // are both inactive (for gamma == 1.0 this is identical to the symmetric QP).
     let (q_lo, q_hi) = box_bounds(&input.q_min_db, &input.q_max_db);
-    let (u0, u1, u2) = build_system(&w, lam0, lam2, 0.0);
+    let (u0, u1, u2) = build_system(&w, &lam0_k, &curv, 0.0);
     let unconst = PentadiagLdlt::factor(&u0, &u1, &u2)?;
     let q0 = unconst.solve(&rhs0);
     let bounds_ok = q0
@@ -286,7 +390,7 @@ pub fn solve_global_qp(input: &GlobalFitInput, cfg: &GlobalFitConfig) -> Option<
     } else {
         (2.0 * (w_med + lam0)).clamp(0.5, 10.0)
     };
-    let (d0, d1, d2) = build_system(&w, lam0, lam2, rho);
+    let (d0, d1, d2) = build_system(&w, &lam0_k, &curv, rho);
     let factor = PentadiagLdlt::factor(&d0, &d1, &d2)?;
 
     let excess: Vec<f64> = w.iter().map(|&wi| (gamma - 1.0) * wi).collect();
@@ -446,7 +550,7 @@ mod tests {
         }
         let ceiling: Vec<f64> = f
             .iter()
-            .map(|&hz| if hz > 7000.0 { 0.0 } else { 5.5 })
+            .map(|&hz| if hz > 7000.0 { 0.0 } else { 5.0 })
             .collect();
         // Two rows the ceiling is inert on, so their treatment can be compared against the plain
         // meaning of "unconstrained" without the active ceiling moving anything else.
@@ -469,7 +573,7 @@ mod tests {
 
         let mut q_min = vec![-12.0; k];
         q_min[i_nan] = f64::NAN;
-        q_min[i_rev] = 5.5;
+        q_min[i_rev] = 5.0;
         let mut q_max = ceiling.clone();
         q_max[i_rev] = -12.0;
 
@@ -539,7 +643,10 @@ mod tests {
             let n_z = (hz / 3700.0).log2() / 0.08;
             let p_z = (hz / 8200.0).log2() / 0.12;
             err[i] = 8.0 * (-0.5 * n_z * n_z).exp() - 5.0 * (-0.5 * p_z * p_z).exp();
-            sig[i] += 4.5 * (-0.5 * n_z * n_z).exp();
+            // The notch is measured at sigma = 8.3 dB at its centre. With the uniform
+            // anchor the relative pull toward 0 dB is lam0*sigma^2/(1+lam0*sigma^2),
+            // about 58% here, so the +8 dB demand is delivered as roughly +3.4 dB.
+            sig[i] += 8.0 * (-0.5 * n_z * n_z).exp();
         }
         let q_max: Vec<f64> = f
             .iter()
@@ -678,26 +785,38 @@ mod tests {
             "asymmetric penalty failed to suppress positive peaks: sym={mean_peak_sym:.4}, asym={mean_peak_asym:.4}"
         );
 
-        // Verify KKT projected-gradient optimality of the asymmetric solution.
+        // Verify KKT projected-gradient optimality of the asymmetric solution, using the
+        // same data, anchor, and curvature loads the solver built.
         let floor_sq = cfg_asym.sigma_floor_db.powi(2);
         let w: Vec<f64> = inp
-            .f_hz
+            .total_sigma_db
             .iter()
-            .zip(&inp.total_sigma_db)
-            .map(|(&hz, &sig)| crate::psycho::erb_log_density(hz) / (sig * sig + floor_sq))
+            .map(|&sig| 1.0 / (sig * sig + floor_sq))
+            .collect();
+        let step = grid_step_octaves(&inp.f_hz);
+        let grid_scale = (REFERENCE_STEP_OCTAVES / step).powi(4);
+        let curv: Vec<f64> = (0..k)
+            .map(|i| {
+                if i == 0 || i + 1 == k {
+                    0.0
+                } else {
+                    cfg_asym.lambda_2 * grid_scale / crate::psycho::erb_log_density(inp.f_hz[i])
+                }
+            })
             .collect();
         let mut l2q = vec![0.0; k];
         for j in 0..k.saturating_sub(2) {
+            let c = curv[j + 1];
             let t = asym.q_db[j] - 2.0 * asym.q_db[j + 1] + asym.q_db[j + 2];
-            l2q[j] += t;
-            l2q[j + 1] -= 2.0 * t;
-            l2q[j + 2] += t;
+            l2q[j] += c * t;
+            l2q[j + 1] -= 2.0 * c * t;
+            l2q[j + 2] += c * t;
         }
         let mut max_kkt = 0.0_f64;
         for i in 0..k {
             let q = asym.q_db[i];
             let we = if q > raw[i] { 4.0 * w[i] } else { w[i] };
-            let grad = we * (q - raw[i]) + cfg_asym.lambda_0 * q + cfg_asym.lambda_2 * l2q[i];
+            let grad = we * (q - raw[i]) + cfg_asym.lambda_0 * q + l2q[i];
             let pg = if q <= inp.q_min_db[i] + 1e-8 {
                 grad.min(0.0)
             } else if q >= inp.q_max_db[i] - 1e-8 {
@@ -738,6 +857,143 @@ mod tests {
             (res.q_db[k / 2] - 3.0).abs() < 1e-6,
             "NaN hole dragged away from +3 dB flat line: {:.6}",
             res.q_db[k / 2]
+        );
+    }
+
+    /// The external review's measurement of the bass bias: with the data weight
+    /// `w = ERB_density / sigma^2` and a frequency-independent anchor load, a constant
+    /// demand is not delivered. At 20 Hz `w ~ 0.14`, so `lambda_0 = 0.02` takes about
+    /// 12 % of the correction: `+5.26 dB` of a `+6 dB` request, rising to `+5.92` at
+    /// 1 kHz. Bass is where a minimum-phase correction is most trustworthy, so the fit
+    /// must deliver the demand there too.
+    ///
+    /// The same defect shows on a trusted narrow cut: the curvature prior is scaled
+    /// against a data weight that has been divided by ten in the bass, so a `-6 dB`
+    /// one-twelfth-octave cut comes out `-4.67 dB` at 150 Hz against `-5.17 dB` at
+    /// 7 kHz (the plain inversion itself is `-5.92` / `-5.88` at the nearest bins).
+    fn nearest(f: &[f64], hz: f64) -> usize {
+        f.iter()
+            .enumerate()
+            .min_by(|a, b| (a.1 / hz).log2().abs().total_cmp(&(b.1 / hz).log2().abs()))
+            .expect("a grid has at least one bin")
+            .0
+    }
+
+    fn default_sigma() -> f64 {
+        (0.6f64.powi(2) + 0.5f64.powi(2)).sqrt()
+    }
+
+    fn solve_flat(f: &[f64], demand: &[f64], sigma: f64) -> Vec<f64> {
+        let k = f.len();
+        solve_global_qp(
+            &GlobalFitInput {
+                f_hz: f.to_vec(),
+                raw_error_db: demand.to_vec(),
+                total_sigma_db: vec![sigma; k],
+                anchor_db: vec![0.0; k],
+                q_min_db: vec![-24.0; k],
+                q_max_db: vec![12.0; k],
+            },
+            &GlobalFitConfig::default(),
+        )
+        .expect("a well-scaled grid factorizes")
+        .q_db
+    }
+
+    #[test]
+    fn a_constant_demand_is_delivered_almost_in_full_from_20_hz() {
+        let f = uniform_log_grid(20.0, 20000.0, 48);
+        let k = f.len();
+        let q = solve_flat(&f, &vec![6.0; k], default_sigma());
+        // The anchor is a fixed 2 % of a *normalized* data weight, so its share of the
+        // correction must not depend on the ERB density of the band.
+        for hz in [20.0, 30.0, 50.0, 100.0, 1000.0] {
+            let got = q[nearest(&f, hz)];
+            assert!(
+                (got - 5.92).abs() < 0.05,
+                "a +6 dB demand at {hz} Hz came out at {got:+.3} dB; \
+                 the anchor is taking a frequency-dependent share"
+            );
+        }
+        let bass = q[nearest(&f, 20.0)];
+        assert!(
+            bass > 5.85,
+            "20 Hz lost {:.2} dB of the demand to the anchor: {bass:+.3}",
+            6.0 - bass
+        );
+    }
+
+    #[test]
+    fn a_large_sigma_still_falls_back_toward_the_anchor() {
+        let f = uniform_log_grid(20.0, 20000.0, 48);
+        let k = f.len();
+        // sigma = 3 dB: lambda_0 * sigma^2 = 0.18, so the anchor keeps 6 / 1.18 ~ 5.08 dB.
+        let q = solve_flat(&f, &vec![6.0; k], 3.0);
+        for hz in [20.0, 1000.0] {
+            let got = q[nearest(&f, hz)];
+            assert!(
+                (got - 5.08).abs() < 0.06,
+                "an uncertain {hz} Hz band should fall back the same way at every \
+                 frequency, got {got:+.3} dB"
+            );
+        }
+        let trusted = solve_flat(&f, &vec![6.0; k], default_sigma());
+        assert!(
+            q[nearest(&f, 20.0)] < trusted[nearest(&f, 20.0)] - 0.5,
+            "an uncertain band must be pulled further toward the anchor than a trusted one"
+        );
+    }
+
+    #[test]
+    fn a_trusted_narrow_cut_is_delivered_near_its_requested_depth() {
+        let f = uniform_log_grid(20.0, 20000.0, 48);
+        for &f0 in &[150.0f64, 7000.0] {
+            let demand: Vec<f64> = f
+                .iter()
+                .map(|&hz| -6.0 * (-0.5 * ((hz / f0).log2() / (1.0 / 12.0)).powi(2)).exp())
+                .collect();
+            let q = solve_flat(&f, &demand, default_sigma());
+            let got = q[nearest(&f, f0)];
+            assert!(
+                (got + 6.0).abs() < 0.35,
+                "a trusted one-twelfth-octave -6 dB cut at {f0} Hz came out at \
+                 {got:+.3} dB; the curvature prior is smoothing a demand it should deliver"
+            );
+        }
+    }
+
+    /// The curvature prior must approximate the same continuum problem at every grid
+    /// density. `1/24` is exactly every second bin of `1/48`, so the two solutions can be
+    /// compared without resampling interpolation error.
+    #[test]
+    fn the_curvature_prior_is_invariant_to_grid_density() {
+        let f48 = uniform_log_grid(20.0, 20000.0, 48);
+        let f24 = uniform_log_grid(20.0, 20000.0, 24);
+        assert_eq!(f48.len(), 2 * f24.len() - 1);
+        let demand = |f: &[f64]| -> Vec<f64> {
+            f.iter()
+                .map(|&hz| {
+                    let cut = -6.0 * (-0.5 * ((hz / 150.0).log2() / (1.0 / 12.0)).powi(2)).exp();
+                    let shelf = 3.0 * (-0.5 * ((hz / 1000.0).log2() / 0.5).powi(2)).exp();
+                    cut + shelf
+                })
+                .collect()
+        };
+        let q48 = solve_flat(&f48, &demand(&f48), default_sigma());
+        let q24 = solve_flat(&f24, &demand(&f24), default_sigma());
+        let mut worst = 0.0f64;
+        let mut at_hz = 0.0;
+        for (j, &q) in q24.iter().enumerate() {
+            let d = (q48[2 * j] - q).abs();
+            if d > worst {
+                worst = d;
+                at_hz = f24[j];
+            }
+        }
+        assert!(
+            worst < 0.10,
+            "the same problem on 1/48 and 1/24 grids diverged by {worst:.3} dB at \
+             {at_hz:.0} Hz; the curvature load is being applied per bin, not per octave"
         );
     }
 

@@ -61,12 +61,12 @@ cargo build --release
    **Adaptive Regularized Verification (`--regularize auto`):**
    <img width="1950" height="1725" alt="jbl770nc_regularized_verification" src="docs/plots/jbl770nc_regularized_verification.png" />
 
-   > **What Adaptive Regularization Gives:** Evaluates local spectral deviation against a half-octave smoothed envelope with an adaptive knee at $3.00\text{ dB}$, moving 315 of 479 knots (largest $-2.24\text{ dB} @ 5424\text{ Hz}$, shifting $+11.26\text{ dB} \to +9.02\text{ dB}$) where the narrow dip is partly an artificial pinna coupling artifact, while completely preserving fundamental acoustic driver corrections: the $-6.60\text{ dB}$ cup mode at $160\text{ Hz}$, the $+2.60\text{ dB}$ boost at $455\text{ Hz}$, and the $-2.45\text{ dB}$ nasal cut at $1.05\text{ kHz}$. Total preamp moves from $-8.39\text{ dB}$ to $-8.36\text{ dB}$.
+   > **What Adaptive Regularization Gives:** Evaluates local spectral deviation against a half-octave smoothed envelope with an adaptive knee at $3.00\text{ dB}$, moving 288 of 479 knots (largest $-2.35\text{ dB} @ 5347\text{ Hz}$, shifting $+11.25\text{ dB} \to +8.90\text{ dB}$) where the narrow dip is partly an artificial pinna coupling artifact, while completely preserving fundamental acoustic driver corrections: the $-6.85\text{ dB}$ cup mode at $160\text{ Hz}$, the $+2.35\text{ dB}$ boost at $452\text{ Hz}$, and the $-2.56\text{ dB}$ nasal cut at $1.05\text{ kHz}$. Total preamp moves from $-8.14\text{ dB}$ to $-8.13\text{ dB}$.
 
    **Ensemble Global Fit + Adaptive Regularization (`--global-fit --regularize auto`):**
    <img width="1950" height="1725" alt="jbl770nc_global_fit_verification" src="docs/plots/jbl770nc_global_fit_verification.png" />
 
-   > **What Global Fit Gives:** Solves a curvature-constrained quadratic program across the 479-bin placement ensemble with weights $w(f) = 1 / (\sigma_r^2(f) + \sigma_{rig}^2(f) + \sigma_{fec}^2(f))$ bounded by ERB density. Smoothly penalizes boost chasing where placement variance spikes ($>4\text{ kHz}$) and applies the closed-back FEC prior ($+1.50\text{ dB}$ peak at $7\text{ kHz}$), saving $0.15\text{ dB}$ of steady-state preamp headroom ($-8.24\text{ dB}$ vs. $-8.39\text{ dB}$ baseline) and achieving $99.9999999999\%$ causal impulse energy with $-314.25\text{ dBFS}$ truncation decay ($-186.33\text{ dBFS}$ unwindowed).
+   > **What Global Fit Gives:** Solves a curvature-constrained quadratic program across the 479-bin placement ensemble with inverse-variance weights $w(f) = 1 / (\sigma_r^2(f) + \sigma_{rig}^2(f) + \sigma_{fec}^2(f) + 0.30^2)$; ERB log density shapes the curvature prior rather than the data weights. Smoothly penalizes boost chasing where placement variance spikes ($>4\text{ kHz}$) and applies the closed-back FEC prior ($+1.50\text{ dB}$ peak at $7\text{ kHz}$), saving $0.18\text{ dB}$ of steady-state preamp headroom ($-7.96\text{ dB}$ vs. $-8.14\text{ dB}$ baseline) and achieving $99.9999999996\%$ causal impulse energy with $-302.90\text{ dBFS}$ truncation decay ($-175.95\text{ dBFS}$ unwindowed).
 
 2. **Beyerdynamic DT 770 Pro (80 Ω)** — `--headphone dt770_80`
    - **Measurement Source:** **Crinacle** (Genuine `GRAS 43AG-7` fixture: `RA0402` high-frequency 711 coupler + `KB500X` anthropometric pinna), via AutoEq.
@@ -78,12 +78,12 @@ cargo build --release
    **Adaptive Regularized Verification (`--regularize auto`):**
    <img width="1950" height="1725" alt="dt770_80ohm_regularized_verification" src="docs/plots/dt770_80ohm_regularized_verification.png" />
 
-   > **What Adaptive Regularization Gives:** Identifies that the narrow $3.78\text{ kHz}$ concha reflection null is a non-minimum-phase fixture artifact, with an adaptive knee at $3.00\text{ dB}$ moving 237 of 479 knots (largest $-3.88\text{ dB} @ 3726\text{ Hz}$, shifting $+10.72\text{ dB} \to +6.84\text{ dB}$). It effectively softens narrow fixture null overboost and eliminates harsh treble glare, while keeping genuine driver resonances intact: the $-4.05\text{ dB}$ cup suckout at $59\text{ Hz}$, the $+4.10\text{ dB}$ boost at $205\text{ Hz}$, and surgical cuts on the three Beyer breakup spikes ($5.3\text{ kHz}$, $6.6\text{ kHz}$, and $8.16\text{ kHz}$). Total preamp moves from $-5.90\text{ dB}$ to $-5.72\text{ dB}$.
+   > **What Adaptive Regularization Gives:** Identifies that the narrow $3.78\text{ kHz}$ concha reflection null is a non-minimum-phase fixture artifact, with an adaptive knee at $3.00\text{ dB}$ moving 189 of 479 knots (largest $-3.83\text{ dB} @ 3726\text{ Hz}$, shifting $+10.61\text{ dB} \to +6.78\text{ dB}$). It effectively softens narrow fixture null overboost and eliminates harsh treble glare, while keeping genuine driver resonances intact: the $-1.23\text{ dB}$ cup correction at $59\text{ Hz}$, the $+4.13\text{ dB}$ boost at $205\text{ Hz}$, and the corrections at the three Beyer breakup spikes ($5.27\text{ kHz}$ $+1.77\text{ dB}$, $6.64\text{ kHz}$ $-0.77\text{ dB}$, $8.13\text{ kHz}$ $-1.96\text{ dB}$). Total preamp moves from $-5.81\text{ dB}$ to $-5.63\text{ dB}$.
 
    **Ensemble Global Fit + Adaptive Regularization (`--global-fit --regularize auto`):**
    <img width="1950" height="1725" alt="dt770_80ohm_global_fit_verification" src="docs/plots/dt770_80ohm_global_fit_verification.png" />
 
-   > **What Global Fit Gives:** Constrains the 479-bin fit against the 5-lab placement variance ($\sigma_r$ peaking at $9.76\text{ dB}$ around $18.9\text{ kHz}$) and closed-back FEC prior ($+1.50\text{ dB}$ peak at $7\text{ kHz}$). It reins in excessive boost where lab-to-lab scatter is high while honoring the shared concha null policy, lowering the total required preamp from $-5.90\text{ dB}$ to $-5.56\text{ dB}$ (saving $0.34\text{ dB}$ of digital headroom) with $99.9999999999\%$ causal energy and $-317.87\text{ dBFS}$ truncation decay.
+   > **What Global Fit Gives:** Constrains the 479-bin fit against the 5-lab placement variance ($\sigma_r$ peaking at $9.76\text{ dB}$ around $18.9\text{ kHz}$) and closed-back FEC prior ($+1.50\text{ dB}$ peak at $7\text{ kHz}$). It reins in excessive boost where lab-to-lab scatter is high while honoring the shared concha null policy, lowering the total required preamp from $-5.81\text{ dB}$ to $-5.56\text{ dB}$ (saving $0.25\text{ dB}$ of digital headroom) with $99.9999999994\%$ causal energy and $-303.38\text{ dBFS}$ truncation decay.
 
 3. **FiiO FT1 Pro (Open-Back Planar Magnetic)** — `--headphone ft1pro`
    - **Measurement Source:** **oratory1990 / Kuulokenurkka** (Genuine `GRAS 43AG` fixture with `KB50xx` anthropometric pinna + IEC 60318-4 `711` occluded-ear simulator), via AutoEq.
@@ -95,12 +95,12 @@ cargo build --release
    **Adaptive Regularized Verification (`--regularize auto`):**
    <img width="1950" height="1725" alt="ft1pro_regularized_verification" src="docs/plots/ft1pro_regularized_verification.png" />
 
-   > **What Adaptive Regularization Gives:** Operates with a baseline knee floor at $3.00\text{ dB}$, moving 246 of 479 knots (largest $-3.37\text{ dB} @ 9123\text{ Hz}$, shifting $+3.76\text{ dB} \to +0.39\text{ dB}$) to smoothly contract narrow high-frequency ripples near the coupler boundary. Crucially, it leaves wideband acoustic corrections unaltered: preserving the $+4.07\text{ dB}$ ear-gain restoration at $1.82\text{ kHz}$, the $-2.64\text{ dB}$ glare cut at $2.82\text{ kHz}$, and planar diaphragm excursion protection in the sub-bass ($+2.70\text{ dB}$ at $55\text{ Hz}$, $+2.37\text{ dB}$ at $20\text{ Hz}$). Total preamp moves from $-8.65\text{ dB}$ to $-8.54\text{ dB}$.
+   > **What Adaptive Regularization Gives:** Operates with a baseline knee floor at $3.00\text{ dB}$, moving 230 of 479 knots (largest $-2.71\text{ dB} @ 9123\text{ Hz}$, shifting $+3.49\text{ dB} \to +0.78\text{ dB}$) to smoothly contract narrow high-frequency ripples near the coupler boundary. Crucially, it leaves wideband acoustic corrections unaltered: the $+3.18\text{ dB}$ ear-gain restoration at $1.81\text{ kHz}$, the $-2.72\text{ dB}$ glare cut at $2.83\text{ kHz}$, and the target's sub-bass correction ($+3.03\text{ dB}$ at $55\text{ Hz}$, $+6.56\text{ dB}$ at $20\text{ Hz}$). Total preamp moves from $-8.15\text{ dB}$ to $-8.06\text{ dB}$.
 
    **Ensemble Global Fit + Adaptive Regularization (`--global-fit --regularize auto`):**
    <img width="1950" height="1725" alt="ft1pro_global_fit_verification" src="docs/plots/ft1pro_global_fit_verification.png" />
 
-   > **What Global Fit Gives:** Weights the 6-lab ensemble across 479 bins by inverse variance with open-back acoustic weighting (FEC disabled), preventing individual rig outliers (like high-frequency coupler boundary scatter at $12\text{–}20\text{ kHz}$) from dragging the global fit. Recovers $3.16\text{ dB}$ of digital preamp headroom ($-5.49\text{ dB}$ vs. $-8.65\text{ dB}$ baseline) with $100.0000000000\%$ causal energy and $-311.61\text{ dBFS}$ truncation decay ($-186.69\text{ dBFS}$ unwindowed).
+   > **What Global Fit Gives:** Weights the 6-lab ensemble across 479 bins by inverse variance with open-back acoustic weighting (FEC disabled), preventing individual rig outliers (like high-frequency coupler boundary scatter at $12\text{–}20\text{ kHz}$) from dragging the global fit. Recovers $0.56\text{ dB}$ of digital preamp headroom ($-7.59\text{ dB}$ vs. $-8.15\text{ dB}$ baseline) with $99.9999999912\%$ causal energy and $-291.22\text{ dBFS}$ truncation decay ($-158.75\text{ dBFS}$ unwindowed).
 
 4. **Logitech G733 LIGHTSPEED (PC Wireless)** — `--headphone g733`
    - **Measurement Source:** **Filk / GadgetryTech** (PC wireless LIGHTSPEED mode; Clone GRAS 43AG fixture with `KB006x` pinna + IEC 60318-4 `711` occluded-ear simulator), via Squiglink and AutoEq.
@@ -112,12 +112,12 @@ cargo build --release
    **Adaptive Regularized Verification (`--regularize auto`):**
    <img width="1950" height="1725" alt="g733_regularized_verification" src="docs/plots/g733_regularized_verification.png" />
 
-   > **What Adaptive Regularization Gives:** Operates with a baseline knee floor at $3.00\text{ dB}$, moving 275 of 479 ensemble knots (largest $-0.32\text{ dB} @ 4064\text{ Hz}$, shifting $+10.08\text{ dB} \to +9.76\text{ dB}$) to smoothly taper treble deviations while holding concha notch protections ($3.50\text{–}5.20\text{ kHz}$) and sub-bass leak discounts intact. Total preamp moves from $-8.22\text{ dB}$ to $-8.20\text{ dB}$.
+   > **What Adaptive Regularization Gives:** Operates with a baseline knee floor at $3.00\text{ dB}$, moving 221 of 479 ensemble knots (largest $-0.33\text{ dB} @ 4064\text{ Hz}$, shifting $+10.39\text{ dB} \to +10.06\text{ dB}$) to smoothly taper treble deviations while holding concha notch protections ($3.50\text{–}5.20\text{ kHz}$) and sub-bass leak discounts intact. Total preamp moves from $-8.51\text{ dB}$ to $-8.48\text{ dB}$.
 
    **Ensemble Global Fit + Adaptive Regularization (`--global-fit --regularize auto`):**
    <img width="1950" height="1725" alt="g733_global_fit_verification" src="docs/plots/g733_global_fit_verification.png" />
 
-   > **What Global Fit Gives:** Solves the constrained QP across the 3-unit PC wireless ensemble with closed-back FEC prior, smoothing high-frequency placement divergence around $13\text{ kHz}$ ($\sigma_r = 5.19\text{ dB}$) and saving $0.51\text{ dB}$ preamp headroom ($-7.71\text{ dB}$ vs. $-8.22\text{ dB}$ baseline) with $100.0000000000\%$ causal energy and $-315.09\text{ dBFS}$ truncation decay ($-183.75\text{ dBFS}$ unwindowed).
+   > **What Global Fit Gives:** Solves the constrained QP across the 3-unit PC wireless ensemble with closed-back FEC prior, smoothing high-frequency placement divergence around $13\text{ kHz}$ ($\sigma_r = 5.19\text{ dB}$) and saving $0.50\text{ dB}$ preamp headroom ($-8.01\text{ dB}$ vs. $-8.51\text{ dB}$ baseline) with $100.0000000000\%$ causal energy and $-313.27\text{ dBFS}$ truncation decay ($-188.53\text{ dBFS}$ unwindowed).
 
 5. **Sennheiser HD 598 (Open-Back Dynamic)** — `--headphone hd598`
    - **Measurement Source:** **oratory1990** (Genuine `GRAS 43AG-7` fixture: `RA0402` high-frequency 711 coupler + `KB5000` anthropometric pinna), via AutoEq, with a 4-capture multi-placement ensemble across Crinacle, Rtings, InnerFidelity, and oratory1990.
@@ -129,49 +129,49 @@ cargo build --release
    **Adaptive Regularized Verification (`--regularize auto`):**
    <img width="1950" height="1725" alt="hd598_regularized_verification" src="docs/plots/hd598_regularized_verification.png" />
 
-   > **What Adaptive Regularization Gives:** Evaluates local spectral deviation against a half-octave smoothed envelope with an adaptive knee at $3.00\text{ dB}$, moving 268 of 479 knots to smoothly moderate narrow deep-bass inversion ($+11.79\text{ dB} \to +11.39\text{ dB}$ at $20\text{ Hz}$) while preserving the natural acoustic roll-off and concha notch protections ($4.8\text{–}6.2\text{ kHz}$) without inducing treble glare. Total preamp moves from $-13.29\text{ dB}$ to $-12.89\text{ dB}$.
+   > **What Adaptive Regularization Gives:** Evaluates local spectral deviation against a half-octave smoothed envelope with an adaptive knee at $3.00\text{ dB}$, moving 250 of 479 knots to smoothly moderate narrow deep-bass inversion ($+12.10\text{ dB} \to +11.69\text{ dB}$ at $20\text{ Hz}$) while preserving the natural acoustic roll-off and concha notch protections ($4.8\text{–}6.2\text{ kHz}$) without inducing treble glare. Total preamp moves from $-13.60\text{ dB}$ to $-13.19\text{ dB}$.
 
    **Ensemble Global Fit + Adaptive Regularization (`--global-fit --regularize auto`):**
    <img width="1950" height="1725" alt="hd598_global_fit_verification" src="docs/plots/hd598_global_fit_verification.png" />
 
-   > **What Global Fit Gives:** Solves the curvature-constrained box-QP across the 4-capture placement ensemble ($\sigma_r$ peaking at $4.59\text{ dB}$ around $8.99\text{ kHz}$) with open-back acoustic weighting. Reins in excessive high-frequency boost chasing, recovering $2.00\text{ dB}$ of digital preamp headroom ($-11.29\text{ dB}$ vs. $-13.29\text{ dB}$ baseline) with $99.9999999776\%$ causal energy and $-279.15\text{ dBFS}$ truncation floor.
+   > **What Global Fit Gives:** Solves the curvature-constrained box-QP across the 4-capture placement ensemble ($\sigma_r$ peaking at $4.59\text{ dB}$ around $8.99\text{ kHz}$) with open-back acoustic weighting. Reins in excessive high-frequency boost chasing, recovering $0.51\text{ dB}$ of digital preamp headroom ($-13.09\text{ dB}$ vs. $-13.60\text{ dB}$ baseline) with $99.9999999869\%$ causal energy and $-293.42\text{ dBFS}$ truncation floor.
 
 ### Reference Model Profiles & Convolver Metrics
 
 | Model Key | Target Profile / Mode | Max Boost | Preamp | Truncation Floor ($f_{64}$, after half-Kaiser fade) | Causal Energy | HF Taper | Generated Convolvers / Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`jbl770nc`** | **KB5000_7 Baseline (Unregularized)** | $+6.89\text{ dB}$ | $-8.39\text{ dB}$ | $-291.09\text{ dBFS}$ | $99.9999999986\%$ | $0.00\text{ dB}$ HF Wire | `targets/harman_kb5000_7.json`; IR Peak $-7.612\text{ dBTP}$ (x16) |
-| **`jbl770nc`** | **KB5000_7 PR 1 Auto (`--regularize auto`)** | $+6.86\text{ dB}$ | $-8.36\text{ dB}$ | $-293.41\text{ dBFS}$ | $99.9999999993\%$ | $0.00\text{ dB}$ HF Wire | Knee $3.00\text{ dB}$, 315 knots moved; IR Peak $-7.584\text{ dBTP}$ (x16) |
-| **`jbl770nc`** | **KB5000_7 Global Fit + Auto (Model Default)** | $+6.74\text{ dB}$ | $-8.24\text{ dB}$ | $-314.25\text{ dBFS}$ | $99.9999999999\%$ | $0.00\text{ dB}$ HF Wire | QP variance-weighted, FEC prior, RMS ensemble; IR Peak $-7.460\text{ dBTP}$ (x16) |
-| **`jbl770nc`** | Harman 2018 Baseline (`--no-target-preset`) | $+4.97\text{ dB}$ | $-6.47\text{ dB}$ | $-319.24\text{ dBFS}$ | $100.0000000000\%$ | $0.00\text{ dB}$ HF Wire | `jbl770nc_f64_48k.wav`<br>`jbl770nc_mastering_mono_48k.wav`<br>`jbl770nc_mastering_stereo_48k.wav` |
-| **`jbl770nc`** | Harman 2018 PR 1 Auto (`--regularize auto`) | $+4.97\text{ dB}$ | $-6.47\text{ dB}$ | $-319.23\text{ dBFS}$ | $100.0000000000\%$ | $0.00\text{ dB}$ HF Wire | Knee $4.29\text{ dB}$, 20 knots moved ($8.48\text{k}$ softened) |
-| **`dt770_80`** | **KB5000_7 Baseline (Unregularized)** | $+4.40\text{ dB}$ | $-5.90\text{ dB}$ | $-283.19\text{ dBFS}$ | $99.9999999982\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | `targets/harman_kb5000_7.json`; IR Peak $-6.313\text{ dBTP}$ (x16) |
-| **`dt770_80`** | **KB5000_7 PR 1 Auto (`--regularize auto`)** | $+4.22\text{ dB}$ | $-5.72\text{ dB}$ | $-285.82\text{ dBFS}$ | $99.9999999993\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | Knee $3.00\text{ dB}$, 237 knots moved; IR Peak $-6.132\text{ dBTP}$ (x16) |
-| **`dt770_80`** | **KB5000_7 Global Fit + Auto (Model Default)** | $+4.06\text{ dB}$ | $-5.56\text{ dB}$ | $-317.87\text{ dBFS}$ | $99.9999999999\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | QP variance-weighted, FEC prior, RMS ensemble; IR Peak $-5.963\text{ dBTP}$ (x16) |
-| **`dt770_80`** | Harman 2018 Baseline (`--no-target-preset`) | $+4.10\text{ dB}$ | $-5.60\text{ dB}$ | $-293.39\text{ dBFS}$ | $99.9999999981\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | `dt770_80ohm_f64_48k.wav`<br>`dt770_80ohm_mastering_mono_48k.wav`<br>`dt770_80ohm_mastering_stereo_48k.wav` |
-| **`dt770_80`** | Harman 2018 PR 1 Auto (`--regularize auto`) | $+4.06\text{ dB}$ | $-5.56\text{ dB}$ | $-293.36\text{ dBFS}$ | $99.9999999982\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | Knee $4.27\text{ dB}$, $3.7\text{k}$ concha null bypassed ($+0.10\text{ dB}$) |
-| **`ft1pro`** | **KB5000_7 Baseline (Unregularized)** | $+7.15\text{ dB}$ | $-8.65\text{ dB}$ | $-288.58\text{ dBFS}$ | $99.9999999915\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | `targets/harman_kb5000_7.json`; IR Peak $-8.527\text{ dBTP}$ (x16) |
-| **`ft1pro`** | **KB5000_7 PR 1 Auto (`--regularize auto`)** | $+7.04\text{ dB}$ | $-8.54\text{ dB}$ | $-281.57\text{ dBFS}$ | $99.9999999909\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | Knee $3.00\text{ dB}$, 246 knots moved; IR Peak $-8.506\text{ dBTP}$ (x16) |
-| **`ft1pro`** | **KB5000_7 Global Fit + Auto (Model Default)** | $+3.99\text{ dB}$ | $-5.49\text{ dB}$ | $-311.61\text{ dBFS}$ | $100.0000000000\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | QP variance-weighted, RMS ensemble (open-back, FEC disabled); IR Peak $-5.476\text{ dBTP}$ (x16) |
-| **`ft1pro`** | Harman 2018 Baseline (`--no-target-preset`) | $+4.07\text{ dB}$ | $-5.57\text{ dB}$ | $-311.60\text{ dBFS}$ | $99.9999999998\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | `ft1pro_f64_48k.wav`<br>`ft1pro_mastering_mono_48k.wav`<br>`ft1pro_mastering_stereo_48k.wav` |
-| **`ft1pro`** | Harman 2018 PR 1 Auto (`--regularize auto`) | $+4.03\text{ dB}$ | $-5.53\text{ dB}$ | $-311.45\text{ dBFS}$ | $99.9999999998\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | Knee $3.00\text{ dB}$, 62 knots moved ($9.18\text{k}$ moderated) |
-| **`g733`** | **KB5000_7 Baseline (Unregularized)** | $+6.72\text{ dB}$ | $-8.22\text{ dB}$ | $-280.06\text{ dBFS}$ | $99.9999999993\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | `targets/harman_kb5000_7.json`; IR Peak $-8.191\text{ dBTP}$ (x16) |
-| **`g733`** | **KB5000_7 PR 1 Auto (`--regularize auto`)** | $+6.70\text{ dB}$ | $-8.20\text{ dB}$ | $-283.80\text{ dBFS}$ | $99.9999999996\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | Knee $3.00\text{ dB}$, 275 knots moved; IR Peak $-8.172\text{ dBTP}$ (x16) |
-| **`g733`** | **KB5000_7 Global Fit + Auto (Model Default)** | $+6.21\text{ dB}$ | $-7.71\text{ dB}$ | $-315.09\text{ dBFS}$ | $100.0000000000\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | QP variance-weighted, FEC prior, RMS ensemble; IR Peak $-7.701\text{ dBTP}$ (x16) |
-| **`g733`** | Harman 2018 Baseline (`--no-target-preset`) | $+3.95\text{ dB}$ | $-5.45\text{ dB}$ | $-290.99\text{ dBFS}$ | $99.9999999996\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | `g733_f64_48k.wav`<br>`g733_mastering_mono_48k.wav`<br>`g733_mastering_stereo_48k.wav` |
-| **`g733`** | Harman 2018 PR 1 Auto (`--regularize auto`) | $+3.95\text{ dB}$ | $-5.45\text{ dB}$ | $-290.99\text{ dBFS}$ | $99.9999999996\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | Knee $3.00\text{ dB}$, treble deviation tapered |
-| **`hd598`** | **KB5000_7 Baseline (Unregularized)** | $+11.79\text{ dB}$ | $-13.29\text{ dB}$ | $-282.81\text{ dBFS}$ | $99.9999999780\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | `targets/harman_kb5000_7.json`; IR Peak $-13.315\text{ dBTP}$ (x16) |
-| **`hd598`** | **KB5000_7 PR 1 Auto (`--regularize auto`)** | $+11.39\text{ dB}$ | $-12.89\text{ dB}$ | $-294.01\text{ dBFS}$ | $99.9999999933\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | Knee $3.00\text{ dB}$, 268 knots moved; IR Peak $-12.915\text{ dBTP}$ (x16) |
-| **`hd598`** | **KB5000_7 Global Fit + Auto (Model Default)** | $+9.79\text{ dB}$ | $-11.29\text{ dB}$ | $-279.15\text{ dBFS}$ | $99.9999999776\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | QP variance-weighted, RMS ensemble (open-back, FEC disabled); IR Peak $-11.287\text{ dBTP}$ (x16) |
+| **`jbl770nc`** | **KB5000_7 Baseline (Unregularized)** | $+6.64\text{ dB}$ | $-8.14\text{ dB}$ | $-287.51\text{ dBFS}$ | $99.9999999995\%$ | $0.00\text{ dB}$ HF Wire | `targets/harman_kb5000_7.json`; IR Peak $-7.435\text{ dBTP}$ (x16) |
+| **`jbl770nc`** | **KB5000_7 PR 1 Auto (`--regularize auto`)** | $+6.63\text{ dB}$ | $-8.13\text{ dB}$ | $-303.17\text{ dBFS}$ | $99.9999999993\%$ | $0.00\text{ dB}$ HF Wire | Knee $3.00\text{ dB}$, 288 knots moved; IR Peak $-7.428\text{ dBTP}$ (x16) |
+| **`jbl770nc`** | **KB5000_7 Global Fit + Auto (Model Default)** | $+6.46\text{ dB}$ | $-7.96\text{ dB}$ | $-302.90\text{ dBFS}$ | $99.9999999996\%$ | $0.00\text{ dB}$ HF Wire | QP variance-weighted, FEC prior, RMS ensemble; IR Peak $-7.264\text{ dBTP}$ (x16); writes the three `jbl770nc_*_48k.wav` files |
+| **`jbl770nc`** | Harman 2018 Baseline (`--no-target-preset`) | $+4.74\text{ dB}$ | $-6.24\text{ dB}$ | $-288.95\text{ dBFS}$ | $99.9999999994\%$ | $0.00\text{ dB}$ HF Wire | IR Peak $-5.795\text{ dBTP}$ (x16) |
+| **`jbl770nc`** | Harman 2018 PR 1 Auto (`--regularize auto`) | $+4.72\text{ dB}$ | $-6.22\text{ dB}$ | $-288.77\text{ dBFS}$ | $99.9999999993\%$ | $0.00\text{ dB}$ HF Wire | Knee $3.00\text{ dB}$, 314 knots moved (largest $-1.95\text{ dB}$ @ $5347\text{ Hz}$); IR Peak $-5.779\text{ dBTP}$ (x16) |
+| **`dt770_80`** | **KB5000_7 Baseline (Unregularized)** | $+4.31\text{ dB}$ | $-5.81\text{ dB}$ | $-305.14\text{ dBFS}$ | $99.9999999981\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | `targets/harman_kb5000_7.json`; IR Peak $-6.252\text{ dBTP}$ (x16) |
+| **`dt770_80`** | **KB5000_7 PR 1 Auto (`--regularize auto`)** | $+4.13\text{ dB}$ | $-5.63\text{ dB}$ | $-285.85\text{ dBFS}$ | $99.9999999993\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | Knee $3.00\text{ dB}$, 189 knots moved (largest $-3.83\text{ dB}$ @ $3726\text{ Hz}$; $+10.61 \to +6.78\text{ dB}$); IR Peak $-6.073\text{ dBTP}$ (x16) |
+| **`dt770_80`** | **KB5000_7 Global Fit + Auto (Model Default)** | $+4.06\text{ dB}$ | $-5.56\text{ dB}$ | $-303.38\text{ dBFS}$ | $99.9999999994\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | QP variance-weighted, FEC prior, RMS ensemble; IR Peak $-6.011\text{ dBTP}$ (x16); writes the three `dt770_80ohm_*_48k.wav` files |
+| **`dt770_80`** | Harman 2018 Baseline (`--no-target-preset`) | $+3.86\text{ dB}$ | $-5.36\text{ dB}$ | $-278.47\text{ dBFS}$ | $99.9999999987\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | IR Peak $-6.222\text{ dBTP}$ (x16) |
+| **`dt770_80`** | Harman 2018 PR 1 Auto (`--regularize auto`) | $+3.70\text{ dB}$ | $-5.20\text{ dB}$ | $-282.21\text{ dBFS}$ | $99.9999999982\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | Knee $3.00\text{ dB}$, 177 knots moved (largest $-3.46\text{ dB}$ @ $3726\text{ Hz}$; $+9.13 \to +5.67\text{ dB}$); IR Peak $-6.062\text{ dBTP}$ (x16) |
+| **`ft1pro`** | **KB5000_7 Baseline (Unregularized)** | $+6.65\text{ dB}$ | $-8.15\text{ dB}$ | $-280.15\text{ dBFS}$ | $99.9999999921\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | `targets/harman_kb5000_7.json`; IR Peak $-8.237\text{ dBTP}$ (x16) |
+| **`ft1pro`** | **KB5000_7 PR 1 Auto (`--regularize auto`)** | $+6.56\text{ dB}$ | $-8.06\text{ dB}$ | $-296.16\text{ dBFS}$ | $99.9999999916\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | Knee $3.00\text{ dB}$, 230 knots moved (largest $-2.71\text{ dB}$ @ $9123\text{ Hz}$; $+3.49 \to +0.78\text{ dB}$); IR Peak $-8.207\text{ dBTP}$ (x16) |
+| **`ft1pro`** | **KB5000_7 Global Fit + Auto (Model Default)** | $+6.09\text{ dB}$ | $-7.59\text{ dB}$ | $-291.22\text{ dBFS}$ | $99.9999999912\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | QP variance-weighted, RMS ensemble (open-back, FEC disabled); IR Peak $-7.771\text{ dBTP}$ (x16); writes the three `ft1pro_*_48k.wav` files |
+| **`ft1pro`** | Harman 2018 Baseline (`--no-target-preset`) | $+6.33\text{ dB}$ | $-7.83\text{ dB}$ | $-276.62\text{ dBFS}$ | $99.9999999911\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | IR Peak $-8.393\text{ dBTP}$ (x16) |
+| **`ft1pro`** | Harman 2018 PR 1 Auto (`--regularize auto`) | $+6.23\text{ dB}$ | $-7.73\text{ dB}$ | $-294.05\text{ dBFS}$ | $99.9999999919\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | Knee $3.00\text{ dB}$, 223 knots moved (largest $-2.63\text{ dB}$ @ $9255\text{ Hz}$; $+2.76 \to +0.13\text{ dB}$); IR Peak $-8.349\text{ dBTP}$ (x16) |
+| **`g733`** | **KB5000_7 Baseline (Unregularized)** | $+7.01\text{ dB}$ | $-8.51\text{ dB}$ | $-295.84\text{ dBFS}$ | $99.9999999995\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | `targets/harman_kb5000_7.json`; IR Peak $-8.370\text{ dBTP}$ (x16) |
+| **`g733`** | **KB5000_7 PR 1 Auto (`--regularize auto`)** | $+6.98\text{ dB}$ | $-8.48\text{ dB}$ | $-287.83\text{ dBFS}$ | $99.9999999994\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | Knee $3.00\text{ dB}$, 221 knots moved (largest $-0.33\text{ dB}$ @ $4064\text{ Hz}$; $+10.39 \to +10.06\text{ dB}$); IR Peak $-8.348\text{ dBTP}$ (x16) |
+| **`g733`** | **KB5000_7 Global Fit + Auto (Model Default)** | $+6.51\text{ dB}$ | $-8.01\text{ dB}$ | $-313.27\text{ dBFS}$ | $100.0000000000\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | QP variance-weighted, FEC prior, RMS ensemble; IR Peak $-7.913\text{ dBTP}$ (x16); writes the three `g733_*_48k.wav` files |
+| **`g733`** | Harman 2018 Baseline (`--no-target-preset`) | $+4.20\text{ dB}$ | $-5.70\text{ dB}$ | $-279.54\text{ dBFS}$ | $99.9999999994\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | IR Peak $-5.918\text{ dBTP}$ (x16) |
+| **`g733`** | Harman 2018 PR 1 Auto (`--regularize auto`) | $+4.19\text{ dB}$ | $-5.69\text{ dB}$ | $-297.56\text{ dBFS}$ | $99.9999999994\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | Knee $3.00\text{ dB}$, 257 knots moved (largest $-0.29\text{ dB}$ @ $4064\text{ Hz}$; $+8.41 \to +8.12\text{ dB}$); IR Peak $-5.914\text{ dBTP}$ (x16) |
+| **`hd598`** | **KB5000_7 Baseline (Unregularized)** | $+12.10\text{ dB}$ | $-13.60\text{ dB}$ | $-272.55\text{ dBFS}$ | $99.9999999811\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | `targets/harman_kb5000_7.json`; IR Peak $-13.526\text{ dBTP}$ (x16) |
+| **`hd598`** | **KB5000_7 PR 1 Auto (`--regularize auto`)** | $+11.69\text{ dB}$ | $-13.19\text{ dB}$ | $-289.98\text{ dBFS}$ | $99.9999999881\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | Knee $3.00\text{ dB}$, 250 knots moved (largest $-0.41\text{ dB}$ @ $20\text{ Hz}$; $+12.10 \to +11.69\text{ dB}$); IR Peak $-13.123\text{ dBTP}$ (x16) |
+| **`hd598`** | **KB5000_7 Global Fit + Auto (Model Default)** | $+11.59\text{ dB}$ | $-13.09\text{ dB}$ | $-293.42\text{ dBFS}$ | $99.9999999869\%$ | Gaussian Apodizer ($>20.2\text{ kHz}$) | QP variance-weighted, RMS ensemble (open-back, FEC disabled); IR Peak $-13.034\text{ dBTP}$ (x16); writes the three `hd598_*_48k.wav` files |
 
-> **Asset provenance (measured 2026-11-22):** with the authors' published `KB5000_7 any frequency.txt` converted to `targets/kb5000_7.csv`, `hypreq -H <model>` reproduces all fifteen `backup/irs/*.wav` byte-for-byte (running the model's recorded `global_fit=true`, `regularize="auto"`, `ensemble_mode="rms"`, and `fec_prior` defaults; opt out with CLI flags), while the baseline unregularized (`--regularize off --no-global-fit`), `--regularize auto --no-global-fit`, and default runs produce the `docs/plots` baseline, regularized, and global-fit titles respectively. The CSV itself is deliberately untracked, so a fresh clone still cannot regenerate the KB5000_7 assets until the user supplies it. The Harman 2018 rows use `--no-target-preset`. PNG byte hashes are not a reproducibility test: local font rasterisation changes text pixels while the plotted DSP curves and title numbers match.
+> **Asset provenance (regenerated 2026-12-08 with this build):** with the authors' published `KB5000_7 any frequency.txt` converted to `targets/kb5000_7.csv`, the fifteen `backup/irs/*.wav` files are the model-default runs — `hypreq -H <model>` with each model's recorded `global_fit=true`, `regularize="auto"`, `ensemble_mode="rms"`, and FEC defaults — which write `<prefix>_f64_48k.wav`, `<prefix>_mastering_mono_48k.wav` and `<prefix>_mastering_stereo_48k.wav`. A repeat run reproduces them byte-for-byte (verified on `jbl770nc`: identical MD5 across all three). The three `docs/plots` figures per model are that same default run (global fit), `--regularize auto --no-global-fit` (regularized), and `--regularize off --no-global-fit` (baseline). The CSV itself is deliberately untracked, so a fresh clone still cannot regenerate the KB5000_7 assets until the user supplies it. The Harman 2018 rows use `--no-target-preset`. PNG byte hashes are not a reproducibility test: local font rasterisation changes text pixels while the plotted DSP curves and title numbers match. The v1.0.1 assets remain in git history; this tree's output differs because the review fixes changed default output (the static IR true-peak rescaling stage is removed, the global fit's prior and one-sided regularization knee move the fitted curve, the sub-20 Hz correction is tapered, and the default limiter ceiling is $-1$ dBTP).
 
 ### Acoustic Scope & Limitations
 A coupler measurement captures one unit on one artificial pinna/ear simulator. Pad wear, seal leakage, and individual pinna geometry shift sub-bass (`<60 Hz`) and high-frequency pinna interference notches (`>3 kHz`) by several dB from ear to ear. For example, even between the Left and Right earcups of the measured DT 770 Pro 80 Ω unit on Crinacle's GRAS 43AG-7 rig, the `~3.76 kHz` concha reflection null shifts by `135 Hz` and `6.6 dB` (`-2.16 dBr` Left vs. `-8.78 dBr` Right at `3,838 Hz`), while the FiiO FT1 Pro exhibits a `4.05 dB` L/R channel split across its `~3.84–4.05 kHz` concha/driver notch (`+4.32 dBr` Left vs. `+8.37 dBr` Right at `3,839 Hz`).
 
 To avoid over-correcting rig-specific artifacts while still fixing audible driver/cup resonances:
-- **Sub-bass pad/pinna leak compensation:** Discounts stiff-pinna air-leakage roll-off below `40 Hz` on the `KB006x` plate (`jbl770nc`), asymmetric velour pad leakage (`dt770_80`), and damps the `35 Hz` controlled front-volume pad-leak resonance ($f_s$) on the `ft1pro` while moderating its sub-bass Harman shelf (`+2.70 dB` at `55 Hz`, `+2.37 dB` at `20 Hz`) to prevent `1 μm` planar diaphragm excursion limits at high SPLs.
-- **Minimum-phase cup & breakup pole inversion:** Uses Hilbert-Cepstral minimum-phase reconstruction (`0.00 ms` impulse peak delay, zero pre-ringing) to invert lumped-parameter bass/cup modes (`160 Hz` / `455 Hz` on JBL; `59 Hz` / `205 Hz` on DT 770), open-back planar ear-gain recession and upper-midrange glare (`+4.07 dB` at `1.82 kHz` and `-2.64 dB` at `2.82 kHz` on FT1 Pro), and diaphragm breakup peaks (`6.88 kHz` / `8.48 kHz` on JBL; `5.34 kHz`, `6.64 kHz`, and `8.16 kHz` on DT 770; `5.75 kHz` on FT1 Pro) without letting wide `2.0-octave` treble smoothing bleed adjacent dip errors into boosting sibilance peaks.
+- **Sub-bass pad/pinna leak compensation:** Discounts stiff-pinna air-leakage roll-off below `40 Hz` on the `KB006x` plate (`jbl770nc`), asymmetric velour pad leakage (`dt770_80`), and damps the `35 Hz` controlled front-volume pad-leak resonance ($f_s$) on the `ft1pro` while matching the target's sub-bass shelf (`+3.03 dB` at `55 Hz`, `+6.56 dB` at `20 Hz`) to prevent `1 μm` planar diaphragm excursion limits at high SPLs.
+- **Minimum-phase cup & breakup pole inversion:** Uses Hilbert-Cepstral minimum-phase reconstruction (`0.00 ms` impulse peak delay, zero pre-ringing) to invert lumped-parameter bass/cup modes (`160 Hz` / `455 Hz` on JBL; `59 Hz` / `205 Hz` on DT 770), open-back planar ear-gain recession and upper-midrange glare (`+3.18 dB` at `1.81 kHz` and `-2.72 dB` at `2.83 kHz` on FT1 Pro), and diaphragm breakup peaks (`6.88 kHz` / `8.48 kHz` on JBL; `5.34 kHz`, `6.64 kHz`, and `8.16 kHz` on DT 770; `5.75 kHz` on FT1 Pro) without letting wide `2.0-octave` treble smoothing bleed adjacent dip errors into boosting sibilance peaks.
 - **Safe concha notch bridging (`--notch-mode safe`):** Caps narrow boosts inside the DT 770's `2.8–4.4 kHz` and FT1 Pro's `3.4–4.4 kHz` non-minimum-phase concha nulls to `+1.50 dB` (`safe_cap_db * tanh(g / safe_cap_db)`) by default (preventing L/R and head-to-head upper-midrange glare), or allows `--notch-mode original` (`+4.26 dB` fill on DT 770; `+2.01 dB` fill on FT1 Pro) and `--notch-mode zero` (`0.00 dB`).
 - **Uncorrected coupler-null & HF bypass zone:** Leaves `>9.1 kHz` (`jbl770nc`), `>8.8 kHz` / `>15.8 kHz` (`dt770_80`), and `>9.75 kHz` (`ft1pro`) coupler half-wave cylinder nulls unmodified (`0.00 dB` flat wire straight through Nyquist on `jbl770nc`, and a flat wire across coupler nulls up to `20.2 kHz` before Gaussian apodization to Nyquist on `dt770_80` and `ft1pro`, shaded on the verification plots).
 
@@ -203,8 +203,7 @@ flowchart TD
 
     subgraph Dynamics ["4. True-Peak Dynamics & Normalization"]
         K --> MTR["ITU-R BS.1770-5 Polyphase True-Peak Meter"]
-        MTR --> SC["Non-Distorting Static FIR True-Peak Scaling"]
-        SC --> LIM["Two-Stage True-Peak Limiter (Lookahead)"]
+        MTR --> LIM["Two-Stage True-Peak Limiter (input audio path)"]
     end
 
     subgraph Output ["5. Deployment & Verification"]
@@ -252,6 +251,8 @@ with endpoint derivatives set by SciPy/Moler's shape-preserving one-sided three-
 
 This guarantees strict monotonicity and eliminates overshoot across arbitrary non-uniform knot spacing. Continuous evaluation over dense FFT grids utilizes a monotonic cursor, reducing search complexity from $O(M \log N)$ to $O(M)$ linear time.
 
+Before synthesis, the correction is multiplied by a raised-cosine **inaudible-band taper**: exactly $0.00\text{ dB}$ at $\le 10\text{ Hz}$, half strength at $15\text{ Hz}$, and the full control-curve value at $\ge 20\text{ Hz}$. Headphone content that low is inaudible, so a boost or cut there only spends excursion, diaphragm margin, and preamp headroom. The realised magnitude therefore intentionally diverges from the control curve below $20\text{ Hz}$, while the control curve itself and the audit table are unchanged. Under `--stereo-phase-match` the taper acts on the common $(L+R)/2$ correction only; the L/R differential is preserved untapered, because a $10\text{–}20\text{ Hz}$ transition in the zero-phase ratio pre-rings long enough to raise measured IGD from $0.17\text{ }\mu\text{s}$ to $12.48\text{ }\mu\text{s}$ at the $16{,}384$-tap test geometry.
+
 ### 3. Truncation Decay Discipline & Half-Kaiser Tail Windowing
 Abruptly truncating an FIR kernel creates severe spectral leakage (Gibbs phenomenon). Conversely, windowing the entire impulse response corrupts passband magnitude and distorts transient response. HyprEQ enforces a strict tail-decay architecture:
 - Early taps ($0 \le n < N - n_{\text{tail}}$) are left completely unwindowed ($100\%$ passband transparency).
@@ -259,7 +260,7 @@ Abruptly truncating an FIR kernel creates severe spectral leakage (Gibbs phenome
 
 $$w[m] = \frac{I_0\left(\beta \sqrt{1 - \left(\frac{m}{n_{\text{tail}}}\right)^2}\right)}{I_0(\beta)}, \quad 0 \le m < n_{\text{tail}}$$
 
-With $\beta = 18.0$ (offline), sidelobes are suppressed by $172.0\text{ dB}$, plunging the truncation floor past $-300\text{ dBFS}$ without passband attenuation. With $\beta = 16.0$ (real-time), the truncation floor reliably reaches $<-228\text{ dBFS}$.
+With $\beta = 18.0$ (offline) the half-Kaiser fade's terminal weight is $1/I_0(18) = -135.87\text{ dB}$ ($-135.70\text{ dB}$ at the last of $8{,}192$ taps). The reported truncation floor is the largest sample of the last $100$ taps, so it is set by that span's local fade weights rather than by the terminal weight: the FT1 Pro f64 floor moved from $-158.75\text{ dBFS}$ unwindowed to $-291.22\text{ dBFS}$ (a $132.5\text{ dB}$ improvement); the real-time $\beta = 16.0$ IR moved from $-146.81$ to $-239.32\text{ dBFS}$ (terminal weights $-119.02\text{ dB} / -118.49\text{ dB}$). The frequently quoted $172.0\text{ dB}$ is the Kaiser low-pass design relation ($\beta/0.1102 + 8.7$), a stop-band specification for a windowed low-pass of a given length and transition width — it is not the attenuation of this fade.
 
 ### 4. Ultrasonic Gaussian Apodization & High-Frequency Bypass
 Headphone coupler measurements above $8\text{ kHz} - 10\text{ kHz}$ contain non-minimum-phase half-wave standing-wave nulls inherent to ear-simulator geometry. Attempting to boost these nulls produces aggressive acoustic glare.
@@ -280,17 +281,13 @@ $$t^* = -\frac{y_{k+1} - y_{k-1}}{2(y_{k+1} - 2y_k + y_{k-1})}, \quad y^* = y_k 
 
 ITU-R BS.1770-5 Annex 2 Attachment 1 gives under-read bounds of 0.034/0.042 dB at f_norm 0.45/0.5 for x16 and 0.008/0.010 dB for x32. Parabolic refinement reduces grid-phase error on the derived banks, but the earlier blanket `<0.01 dBTP across the audio band` claim is not valid for the x16 CLI default; use x32 if that bound is required.
 
-### 6. Two-Stage True-Peak Limiter & Non-Distorting Static FIR Scaling
-To maintain zero inter-sample clipping while preserving transient punch, HyprEQ incorporates a dual-stage ceiling limiter alongside non-distorting impulse response gain scaling:
+### 6. Two-Stage True-Peak Limiter
+HyprEQ runs a dual-stage ceiling limiter on its `--input` audio path; the filter design itself is not dynamically processed:
 - **Two-Stage Dynamic Limiter:**
   - **Fast Transient Stage:** $25.0\text{ ms}$ release time, $100\%$ stereo linked to prevent stereo image collapse during percussive transients.
-  - **Slow RMS Stage:** Dual-rate $60.0\text{ ms}$ attack and $900.0\text{ ms}$ release, $75\%$ stereo linked for transparent musical density control.
-  - **Lookahead & Ramp:** $2.0\text{ ms}$ lookahead buffer ($122\text{ samples}$ at $48\text{ kHz}$) with a 24-sample linear attack ramp eliminating hard-knee distortion.
-- **Non-Distorting Static Scalar IR Attenuation:** Passing an FIR impulse response itself through a dynamic time-varying envelope alters the filter's frequency response (sample 0 attenuates while subsequent taps release back toward $0\text{ dB}$). HyprEQ avoids this entirely: if an synthesized IR's true-peak exceeds the ceiling threshold, the entire FIR kernel is scaled uniformly by a static scalar:
-
-$$g_{\mathrm{scalar}} = 10^{\frac{\mathrm{Ceiling}_{\mathrm{dB}} - \mathrm{Peak}_{\mathrm{dBTP}}}{20}}$$
-
-This guarantees that the equalisation curve, phase response, and preamp gain accounting remain $100\%$ mathematically exact without dynamic transfer function warping.
+  - **Slow Peak-Hold Stage:** A $5.0\text{ ms}$ sliding-window peak-hold ($240$ frames at $48\text{ kHz}$) feeds a $60.0\text{ ms}$ attack / $900.0\text{ ms}$ release gain follower, $75\%$ stereo linked for transparent level control. The detector holds the maximum true-peak reading over its window; there is no RMS detector.
+  - **Lookahead & Ramp:** $2.0\text{ ms}$ lookahead ($96$ samples at $48\text{ kHz}$) plus the detector's $26$-sample report delay, for $122$ samples ($2.54\text{ ms}$) total latency at the default x8 side chain, with a $24$-sample linear attack ramp eliminating hard-knee distortion.
+- **What bounds the filter's own level:** there is no static IR rescaling stage. The preamp is staged as $\text{Preamp} = \text{Headroom} - \text{Max Boost}$, so the realised filter's steady-state gain is bounded by $\max|H| = \text{Headroom}$: a steady sine can never be made louder than that bound by the convolver. A transient is not bounded by $\max|H|$; the worst-case time-domain gain is the tap sum $\|h\|_1$, which the report prints beside the IR peak (`||h||_1 bound`). In a chain with no limiter — such as the `mpv`/FFmpeg `afir` example below — keep source peaks below the printed $\|h\|_1$ gain, or add a downstream limiter.
 
 ### 7. Rig-Compensated Fixture Validation (Olive & Clark, AES 2025)
 A frequency response is not an absolute property of a headphone; it is the transfer function of the headphone coupled to a specific acoustic test fixture. As demonstrated by Olive & Clark (*AES 159th Convention, 2025*), different ear simulators (e.g. GRAS RA0045, RA0402, B&K 5128, KB5000) exhibit distinct acoustic transfer impedances:
@@ -325,7 +322,7 @@ $$\mathrm{Preamp}_{\mathrm{dB}} = \mathrm{Headroom}_{\mathrm{dB}} - \max\left(\m
 
 Applying identical attenuation to both channels prevents channel-independent normalization from distorting the stereo soundstage.
 - **Joint Stereo Phase Alignment:** When mixed-phase processing is combined with stereo splitting, filter latency and tap expansion are solved jointly, ensuring zero interaural time delay (ITD) skew.
-- **Dichotic Interaural Group-Delay Audit & Phase-Matched Stereo Split (Møller et al., 2007):** Independent minimum-phase L/R filters convert any low-frequency L/R magnitude trim into an interaural group-delay difference via the Hilbert transform. Møller, Minnaar, Olesen, Christensen & Plogsties (*"On the Audibility of All-Pass Phase in Electroacoustical Transfer Functions,"* JAES 55(3), pp. 115–134, March 2007) showed that $>35\text{ }\mu\text{s}$ of low-frequency dichotic group-delay mismatch shifts the stereo image laterally independent of program material. `--stereo split` automatically measures and reports `max |GD_L(f) - GD_R(f)|` across $50\text{–}2000\text{ Hz}$ against the $35\text{ }\mu\text{s}$ threshold; passing `--stereo-phase-match` shares the geometric-mean minimum-phase response across both channels and applies real, zero-phase differential ratios with a shared causal modeling delay (`n_taps / 2`), collapsing interaural GD to $<1\text{ }\mu\text{s}$ while preserving exact per-ear magnitude targets.
+- **Dichotic Interaural Group-Delay Audit & Phase-Matched Stereo Split (Møller et al., 2007):** Independent minimum-phase L/R filters convert any low-frequency L/R magnitude trim into an interaural group-delay difference via the Hilbert transform. Møller, Minnaar, Olesen, Christensen & Plogsties (*"On the Audibility of All-Pass Phase in Electroacoustical Transfer Functions,"* JAES 55(3), pp. 115–134, March 2007) showed that $>35\text{ }\mu\text{s}$ of low-frequency dichotic group-delay mismatch shifts the stereo image laterally independent of program material. `--stereo split` automatically measures and reports `max |GD_L(f) - GD_R(f)|` across $50\text{–}2000\text{ Hz}$ against the $35\text{ }\mu\text{s}$ threshold; passing `--stereo-phase-match` shares the geometric-mean minimum-phase response across both channels and applies real, zero-phase differential ratios with a shared causal modeling delay, targeting a measured interaural GD below $1\text{ }\mu\text{s}$ while preserving exact per-ear magnitude targets. The delay is derived per pair: the differential's measured ring plus the larger of the guard and the leading half-Kaiser fade sets the start (iterated to the fixed point where the fade ends before the pre-ring), then the synthesizer measures the candidate pair's IGD and grows the delay by $1.5\times$ until it is at or below $0.9\text{ }\mu\text{s}$ (a 10% margin under the target), capped at $n_{\text{taps}}/2$ where the window is symmetric about the differential and more delay buys no geometry. Closely matched ears stop early (a $0.5\text{ dB}$ trim: $1{,}324$ samples / $0.72\text{ }\mu\text{s}$ at the $16{,}384$-tap test geometry, $1{,}531$ / $0.62\text{ }\mu\text{s}$ at $65{,}536$ taps); a mismatched bass shelf walks to the cap ($8{,}192$ / $0.13\text{ }\mu\text{s}$ and $31{,}366$ / $0.29\text{ }\mu\text{s}$). A tap budget too short to reach the target still reports its measured IGD against the $35\text{ }\mu\text{s}$ threshold (`dt770_80` at $8{,}192$ taps: $4{,}096$ samples, about $23\text{ }\mu\text{s}$ @ $73\text{ Hz}$).
 
 ### 10. Mixed-Phase Bass Group-Delay Linearization (Liski et al., 2021)
 Minimum-phase filters introduce phase shift and group delay when boosting low frequencies. To investigate the perceptual trade-off between minimum-phase decay and phase linearity, HyprEQ provides `--experimental-phase <HZ>`.
@@ -343,18 +340,18 @@ $$|S(f)|^2 = 10^{S_{\mathrm{dB}}(f) / 10}, \qquad G(f) = 10^{g_{\mathrm{dB}}(f) 
 
 represent normalized measured transfer function power ($S_{\mathrm{dB}}(f) \equiv \text{raw}_{\mathrm{dB}}(f)$) and the nominal linear correction factor respectively.
 
-The regularization diagonal load $\beta(f)$ is continuous and monotonic in the local smoothed spectral deviation:
+The regularization diagonal load $\beta(f)$ is continuous and monotonic in the local smoothed downward deviation of the measurement:
 
-$$\text{dev}(f) = \left| S_{\mathrm{dB}}(f) - \text{smooth}_{1/2\text{-oct}}(S_{\mathrm{dB}})(f) \right|$$
+$$\text{dev}(f) = \max\left(0,\ \text{smooth}_{1/2\text{-oct}}(S_{\mathrm{dB}})(f) - S_{\mathrm{dB}}(f)\right)$$
 
 $$\beta(f) = 10^{\frac{\kappa (\text{dev}(f) - \lambda)}{10}}$$
 
-with sensitivity slope $\kappa = 8.0\text{ dB}^{-1}$ and adaptive knee $\lambda = \max\left(3.0\text{ dB}, 1.3 \cdot q_{90}(\text{dev})\right)$ (or manual `--regularize <DB>`).
+with sensitivity slope $\kappa = 8.0\text{ dB}^{-1}$ and adaptive knee $\lambda = \max\left(3.0\text{ dB}, 1.3 \cdot q_{90}(\text{dev})\right)$ (or manual `--regularize <DB>`). The sign is deliberate: a band where the raw curve sits **above** its smoothed version is a minimum-phase peak, which is invertible and is cut in full; a band where it sits **below** — a dip that would need a boost — is what the knee negotiates.
 - When $\text{dev}(f) \ll \lambda$, $\beta(f) \to 0$ and $G_{\mathrm{reg}} \to G$ ($g_{\mathrm{dB}}$ is preserved to the last bit).
 - When $\text{dev}(f) \gg \lambda$, $\beta(f) \to \infty$ and $G_{\mathrm{reg}} \to 1$ ($0.00\text{ dB}$ complete bypass).
 
 > [!NOTE]
-> **Symmetric Deviation Shrinkage vs. Prior Art:** While Gómez-Bolaños, Mäkivirta & Pulkki (*JAES 64(10), 752–761, 2016*) motivated regularization through perceptual notch/peak asymmetry with an asymmetric notch-only function $\sigma(\omega) = \max\left(0, \tilde{H}(\omega) - |H(\omega)|\right)$, HyprEQ intentionally implements symmetric deviation shrinkage across both boosts and cuts, referring deviation to unity rather than response peak. Because high-Q fixture notches create dangerous headroom demands and harsh glare, `--regularize auto` aggressively contracts narrow boost artifacts (e.g., walking back the DT 770 Pro's concha notch boost by $-4.16\text{ dB}$ to $+0.10\text{ dB}$), while preserving broad acoustic driver cuts (shifting at most $<0.8\text{ dB}$).
+> **Notch-Only Deviation Shrinkage vs. Prior Art:** Gómez-Bolaños, Mäkivirta & Pulkki (*JAES 64(10), 752–761, 2016*) motivate regularization by the perceptual asymmetry between peaks and notches and define the frequency-dependent, notch-only function $\sigma(\omega) = \max\left(0, \tilde{H}(\omega) - |H(\omega)|\right)$: peaks are inverted, notches are limited. HyprEQ's one-sided deviation follows that sign. Narrow minimum-phase peaks therefore receive their full cut (the regression test requires a $+6\text{ dB}$ peak to be cut to within $0.1\text{ dB}$ of $-6\text{ dB}$), while dips are walked back. On the shipped models, `--regularize auto` estimates the $3.00\text{ dB}$ floor knee and modifies $288/189/230/221/250$ of $479$ bins (JBL 770NC / DT 770 / FT1 Pro / G733 / HD 598), with largest shifts $-2.35\text{ dB}$ @ $5347\text{ Hz}$, $-3.83$ @ $3726$, $-2.71$ @ $9123$, $-0.33$ @ $4064$ and $-0.41$ @ $20\text{ Hz}$ respectively. The earlier symmetric `|residual|` formulation was this project's own choice and cost correction quality where correction is safe; it has been removed from the correction path. A sign-free variant survives only where its sign is an arbitrary ordering rather than a feature: the stereo trim's L−R shape mismatch, whose doubt load must be invariant to swapping the ears.
 
 ### 12. Numerical Precision & Bit-Exact TPDF Dither
 - **IEEE-754 $f64$ End-to-End:** All intermediate spectral calculations, cepstral folding, PCHIP evaluation, and convolution buffers operate in 64-bit double precision. Conversion to $f32$ occurs only at the final container serialization.
@@ -432,24 +429,26 @@ The correction is `target − raw`, evaluated at every measurement point, and th
 every wiggle equally. A broad shelf is the system telling you something real; a 3 dB notch one
 twelfth of an octave wide is the fixture — a coupler resonance, a pinna standing wave — and a
 filter that "fixes" it puts a matching spike into the headphone and does nothing for the sound.
-`--regularize` asks each band how well the measurement fits a smoothed copy of itself and
-negotiates the demand down where it does not:
+`--regularize` asks each band how far the measurement sits *below* a smoothed copy of itself —
+the dip statistic, so narrow peaks are never penalized — and negotiates the demand down where it
+does:
 
 ```text
 ================================================================================
 MODEL: Beyerdynamic DT 770 Pro (80 Ω) | Notch: safe
 ================================================================================
-=== Regularization (knee 4.27 dB of deviation, shrunk the shipped knots toward a bypass) ===
-  Knots moved     : 33 of 128 (largest -4.16 dB @ 3703 Hz)
-  Extreme shifted : +4.26 dB -> +0.10 dB at that knot
+=== Regularization (knee 3.00 dB of deviation, regularized the target inversion) ===
+  Knots moved     : 189 of 479 (largest -3.83 dB @ 3726 Hz)
+  Extreme shifted : +10.61 dB -> +6.78 dB at that knot
 ```
 
-That knot is the case the flag exists for: the measurement sits 4.87 dB *below* unity at 3703 Hz,
-the published curve asks `+4.26 dB` to fill the hole, and the load walks it back to almost
-nothing. On the DT 770 Pro the knee lands on the 3.7 kHz and 8–17 kHz deviations — the narrow HF
-notches — and leaves the bass and mid-band corrections alone; the largest change to a *cut* on
-any shipped model at `auto` is 0.78 dB. `auto` reads the knee from the curve's own top-decile
-deviation with a 3 dB floor; a number sets the knee directly, in dB of deviation.
+That knot is the case the flag exists for: the measurement sits in a dip there, the inversion asks
+`+10.61 dB` to fill it, and the load walks it back to `+6.78 dB`. On the DT 770 Pro the knee lands
+on the 3.7 kHz and 8–20 kHz deviations — the narrow HF notches — and leaves the bass and mid-band
+corrections alone; measured against `--regularize off` with `--no-global-fit`, the largest change
+to a *cut* on any shipped model at `auto` is 0.03 dB (the JBL 770NC at 213.6 Hz, at the audit
+CSV's 0.01 dB resolution). `auto` reads the knee from the curve's own top-decile deviation with a
+3 dB floor; a number sets the knee directly, in dB of deviation.
 
 Two things it does not do. It does not depend on how the measurement was saved: the load is
 weighed against `|S|²`, so the curve is referred to its own level first, and a capture written in
@@ -522,11 +521,11 @@ applied correction on the same bands the content occupies — third-octave bands
 what the filter moves in each:
 
 ```text
-=== Correction Demand (budget +6.00 dB, preamp -5.60 dB, ceiling -3.00 dBTP) ===
-  Curve extreme : boost +4.10 dB @ 200 Hz, cut -5.04 dB @ 8 kHz
+=== Correction Demand (budget +6.00 dB, preamp -5.56 dB, ceiling -1.00 dBTP) ===
+  Curve extreme : boost +4.06 dB @ 200 Hz, cut -2.01 dB @ 8 kHz
   Content       : 96,000 samples/channel, 1/3-octave bands, worst channel kept
   Boost demand  : 0 band(s) boost +6.00 dB or more into audible content
-  Ceiling       : no band reaches -3.00 dBTP after the filter
+  Ceiling       : no band reaches -1.00 dBTP after the filter
 ```
 
 Report-only, and off by default: it changes no filter, no level and no output file, and the
@@ -715,7 +714,7 @@ hypreq -H dt770_80 --experimental-phase 200
 
 ### Generated Files
 - `jbl770nc_f64_48k.wav` / `dt770_80ohm_f64_48k.wav` / `ft1pro_f64_48k.wav` / `g733_f64_48k.wav`: 64-bit IEEE float (`pcm_f64le`) mono impulse responses for `mpv` / `FFmpeg` (`afir=precision=double`). When a single headphone is selected, it is also copied to `ir.wav`.
-- `*_mastering_mono_48k.wav` / `*_mastering_stereo_48k.wav`: 32-bit IEEE float (`pcm_f32le`, `16,384` taps) for real-time PipeWire `filter-chain` or DAW convolver plugins.
+- `*_mastering_mono_48k.wav` / `*_mastering_stereo_48k.wav`: 32-bit IEEE float (`pcm_f32le`, `16,384` taps) for real-time PipeWire `filter-chain` or DAW convolver plugins. Despite the historical `_mastering_` filename prefix, these are the real-time 32-bit IRs; the 64-bit offline convolvers are the `*_f64_*` files above.
 - `jbl770nc_final_verification.png` / `dt770_80ohm_final_verification.png` / `ft1pro_final_verification.png` / `g733_final_verification.png`: 4-panel before/after frequency, filter gain, minimum-phase angle, and time-domain impulse response plots.
 - `*_audit_data.csv`: Auditable CSV tables (when `--export-csv` is passed) listing frequency, raw measurement, Harman target, raw error, and applied EQ.
 - `*_verification.csv`: Per-band verification table (only when `--verify-with` is passed) with measured, predicted, target, residual, in-band scatter, design shortfall, and the pass/fail/uncovered status for every third-octave band.
@@ -758,7 +757,7 @@ HyprEQ provides comprehensive control over target curve design, acoustic regular
 
 | CLI Flag | Type / Domain | Default State | Core DSP Behavior | Target-Specific Behavior across Supported Targets |
 | :--- | :--- | :--- | :--- | :--- |
-| `--regularize <REG>` | `off`, `auto`, or Float (dB) | **Off** (`off`) | Shrinks correction curve toward half-octave smoothed self-envelope: $G_\text{reg} = \frac{|S|^2 G + \beta}{|S|^2 + \beta}$. | • **`harman_kb5000_7`**: Evaluates deviation of raw capture; adaptive knee ($4.29\text{ dB}$ JBL, $4.27\text{ dB}$ DT 770, $3.00\text{ dB}$ FT1 Pro) bypasses concha nulls and coupler mismatch while keeping driver modes.<br>• **`harman_2018`**: Reproduces identical knee deviations per headphone; softens pinna cuts ($8.48\text{ kHz}$ on JBL) and concha dips.<br>• **`harman_beta_2024_5128`**: Mitigates coupler-to-coupler transfer impedance spikes where 5128 canal geometry deviates from 711 couplers.<br>• **`flat`**: Prevents extreme narrowband boosts into deep measurement cancellation notches. |
+| `--regularize <REG>` | `off`, `auto`, or Float (dB) | **Off** (`off`) in the CLI; every shipped model records `auto` | Shrinks correction curve toward half-octave smoothed self-envelope: $G_\text{reg} = \frac{|S|^2 G + \beta}{|S|^2 + \beta}$. | • **`harman_kb5000_7`**: Evaluates downward deviation of the raw capture (dips that would need a boost); adaptive knee lands on the $3.00\text{ dB}$ floor for all three shipped controllers (one-sided q90: $1.85\text{ dB}$ JBL, $1.14\text{ dB}$ DT 770, $0.41\text{ dB}$ FT1 Pro), bypasses concha nulls and coupler mismatch while keeping driver modes, and narrow minimum-phase peaks are cut in full.<br>• **`harman_2018`**: Reproduces identical knee deviations per headphone; softens pinna cuts ($8.48\text{ kHz}$ on JBL) and concha dips.<br>• **`harman_beta_2024_5128`**: Mitigates coupler-to-coupler transfer impedance spikes where 5128 canal geometry deviates from 711 couplers.<br>• **`flat`**: Prevents extreme narrowband boosts into deep measurement cancellation notches. |
 | `--notch-mode <MODE>` | Enum: `safe`, `original`, `zero` | **Default:** `safe` | Controls non-minimum-phase concha reflection null handling in model's `notch_range_hz` ($2.8–4.5\text{ kHz}$). | • **`safe`** (Default): Compresses narrow boosts to $+1.50\text{ dB}$ via $C \cdot \tanh(g / C)$ across all targets, preventing glare.<br>• **`original`**: Allows raw target inversion fill ($+4.26\text{ dB}$ on DT 770; $+2.01\text{ dB}$ on FT1 Pro).<br>• **`zero`**: Enforces $0.00\text{ dB}$ flat wire through notch band, skipping concha correction entirely. |
 | `--apodize` | Flag | **Off** (model-defined in JSON) | Forces Gaussian Nyquist roll-off ($>20.2\text{ kHz}$) to eliminate Gibbs ringing on legacy brickwall DACs. | • Overrides model JSON: forces apodization even on flat-wire profiles (e.g. `jbl770nc`). Target-independent. |
 | `--no-apodize` | Flag | **Off** (model-defined in JSON) | Forces non-apodizing $0.00\text{ dB}$ ultrasonic wire up to Nyquist, disabling model's `gauss_apodize`. | • Overrides model JSON: preserves flat wire to Nyquist on DT 770 and FT1 Pro. Target-independent. |
@@ -782,12 +781,12 @@ HyprEQ provides comprehensive control over target curve design, acoustic regular
 
 | CLI Flag | Type / Domain | Default State | Core DSP Behavior | Target-Specific Behavior across Supported Targets |
 | :--- | :--- | :--- | :--- | :--- |
-| `--headroom-db <DB>` | Float (dB) | **Default:** `-1.50 dB` | Steady-state convolver preamp headroom added to inverse max filter boost: $\text{Preamp} = -(\text{Max Boost}) + \text{Headroom}$. | • Scales static FIR gain to guarantee 0 dBFS sine inputs never clip linear convolvers. Active on all targets.<br>• On `harman_kb5000_7` with JBL 770NC (max boost $+7.03\text{ dB}$), total preamp is $-8.53\text{ dB}$. On Harman 2018 (max boost $+5.00\text{ dB}$), total preamp is $-6.50\text{ dB}$. |
+| `--headroom-db <DB>` | Float (dB) | **Default:** `-1.50 dB` | Steady-state convolver preamp headroom added to inverse max filter boost: $\text{Preamp} = -(\text{Max Boost}) + \text{Headroom}$. | • Scales static FIR gain so $\max|H| = \text{Headroom}$ (default $-1.50$ dBFS): a steady full-scale sine is bounded by the requested headroom. It does not bound transients; the report prints the worst-case $\|h\|_1$ gain, which can be higher.<br>• On `harman_kb5000_7` with JBL 770NC (max boost $+7.03\text{ dB}$), total preamp is $-8.53\text{ dB}$. On Harman 2018 (max boost $+5.00\text{ dB}$), total preamp is $-6.50\text{ dB}$. |
 | `--no-tp-limiter` | Flag | **Off** (limiter enabled) | Disables the two-stage true-peak ceiling limiter on audio playback/test probes (measurements still execute). | • Allows unbounded linear convolution for offline analysis or bit-transparent mastering chains. Target-independent. |
-| `--tp-ceiling <DBTP>` | Float [-24.0, 0.0] | **Default:** `-3.0 dBTP` | Sets the hard true-peak ceiling for the dynamic limiter. | • Bounds inter-sample peaks across DAC reconstruction filters. Target-independent. |
+| `--tp-ceiling <DBTP>` | Float [-24.0, 0.0] | **Default:** `-1.0 dBTP` | Sets the hard true-peak ceiling for the dynamic limiter. | • Bounds inter-sample peaks across DAC reconstruction filters. The $-1$ dBTP delivery maximum is the EBU R 128-2023 programme ceiling (metered per ITU-R BS.1770 / EBU Tech 3341). Target-independent. |
 | `--tp-ratio <RATIO>` | Enum: `x2`, `x4`, `x8`, `x16`, `x32` | **Default:** `x16` (CLI) | Polyphase Kaiser oversampling ratio for true-peak detection and side-chain tracking. | • CLI/report default x16; the standalone meter's `Ratio::default()` is the printed ITU x4 bank, the generic limiter `Cfg::default()` is x8, and `limiter_cfg` pins x16 for this tool.<br>• Exceeds the standard ITU-R BS.1770-5 x4 detector on grid-phase error; see the under-read bounds above. |
 | `--tp-lookahead <MS>` | Float [0.2, 2.0] | **Default:** `2.0 ms` | Lookahead buffer for transparent gain reduction ramp-up. | • Prevents transient waveshape clipping without audible distortion. Target-independent. |
-| `--tp-attack <MS>` | Float [1.0, 200.0] | **Default:** `60.0 ms` | Slow-stage RMS envelope attack time constant. | • Shapes macro-dynamic levelling without pumping. Target-independent. |
+| `--tp-attack <MS>` | Float [1.0, 200.0] | **Default:** `60.0 ms` | Slow-stage peak-hold envelope attack time constant. | • Shapes macro-dynamic levelling without pumping. Target-independent. |
 | `--tp-release <MS>` | Float [10.0, 5000.0] | **Default:** `900.0 ms` | Slow-stage release time constant. | • Smooth dynamic decay recovery. Target-independent. |
 | `--tp-link-transient <VAL>` | Float [0.0, 1.0] | **Default:** `1.0` (100%) | Channel linking ratio for transient peak limiter stage. | • Prevents stereo image shifting on sharp unilateral transients. Target-independent. |
 | `--tp-link-release <VAL>` | Float [0.0, 1.0] | **Default:** `0.75` (75%) | Channel linking ratio for slow dynamic stage. | • Natural independent ambient breathing with cohesive stereo image. Target-independent. |
@@ -798,7 +797,7 @@ HyprEQ provides comprehensive control over target curve design, acoustic regular
 | :--- | :--- | :--- | :--- | :--- |
 | `--stereo <MODE>` | Enum: `off`, `report`, `split` | **Default:** `off` | Multi-ear processing: `off` (single shared filter), `report` (audit L/R asymmetry), `split` (independent per-ear filters; requires `--synth fir` and stereo input). | • **`off`**: Uses channel-average measurement.<br>• **`report`**: Audits interaural imbalance without modifying filter.<br>• **`split`**: Generates independent Left and Right IRs to correct driver imbalance. Target-independent. |
 | `--stereo-max-skew <DB>` | Float (dB) | **Default:** `6.0 dB` | Clamps maximum allowable interaural filter divergence in any 1/3-octave band. | • Prevents artificial spatial tilting due to earcup placement asymmetry or coupler leakage differences. Active across all targets under `--stereo split`. |
-| `--stereo-phase-match` | Flag | **Off** | Shares geometric-mean minimum-phase across L/R under `--stereo split` with zero-phase differential ratios and shared causal delay. | • Reduces low-frequency interaural group delay to $<1\text{ }\mu\text{s}$ at default 65,536 taps (e.g., $1598.1\text{ }\mu\text{s} \to 0.5\text{ }\mu\text{s}$ on `dt770_80`, well below Møller et al. 2007's $35\text{ }\mu\text{s}$ dichotic lateral-shift threshold) while preserving per-ear magnitude trim. Mutually exclusive with `--experimental-phase`. |
+| `--stereo-phase-match` | Flag | **Off** | Shares geometric-mean minimum-phase across L/R under `--stereo split` with zero-phase differential ratios and an adaptive shared causal delay. | • Targets measured interaural group delay $\le 0.9\text{ }\mu\text{s}$ (10% margin under $1\text{ }\mu\text{s}$) by growing the shared delay $1.5\times$ from the ring/fade requirement, capped at $n_{\text{taps}}/2$. Measured: $0.62\text{ }\mu\text{s}$ / delay $1{,}531$ samples at $65{,}536$ taps on a $0.5\text{ dB}$ trim pair, $0.29\text{ }\mu\text{s}$ / $31{,}366$ samples on a $4\text{ dB}$ shelf pair; when the tap budget cannot reach the target the measured value is still reported against Møller et al. 2007's $35\text{ }\mu\text{s}$ threshold (`dt770_80` at $8{,}192$ taps: about $23\text{ }\mu\text{s}$ @ $73\text{ Hz}$). Preserves per-ear magnitude trim; the sub-$20\text{ Hz}$ taper applies to the common response only. Mutually exclusive with `--experimental-phase`. |
 | `--experimental-phase <HZ>` | Float (Hz) | **Off** (`0.0`) | Replaces minimum-phase group delay below `<HZ>` with linear-phase line while carrying magnitude curve through untouched. | • Eliminates bass phase rotation from boost EQ without pre-ringing in the mid/high frequencies. Group delay audit and added latency printed in report. Active across all targets. |
 
 #### 5b. Complex-IR Mixed-Phase Equalization (`--raw-ir-wav`)
@@ -819,7 +818,7 @@ HyprEQ provides comprehensive control over target curve design, acoustic regular
 | `--output <PATH>` | Path to WAV | **Off** (`<in>_<model>_tp_<ratio>.wav`) | Output WAV destination path for convolved audio stream. | • Target-independent. |
 | `--out-bits <BITS>` | Integer: 16, 24, 32, 64 | **Default:** `32` (float) | Output WAV bit depth: 16/24-bit TPDF PCM or 32/64-bit IEEE float. | • 16-bit and 24-bit paths apply exact triangular PDF (TPDF) dither, eliminating quantization distortion. Target-independent. |
 | `--bypass-eq` | Flag | **Off** | Bypasses EQ convolution stage; runs true-peak limiter and audio metering only. | • Useful for mastering-grade true-peak limiting of existing master files. Target-independent. |
-| `--trim-tail` | Flag | **Off** | Trims convolver and limiter latency tails to match exact input frame count. | • Guarantees frame-accurate synchronization for video production workflows. Target-independent. |
+| `--trim-tail` | Flag | **Off** | Trims the post-input tail to the input's frame count in `--input` mode. | • Leading latency (limiter lookahead, filter/modelling delay) is always removed, so the file starts at the input's first sample whether or not this flag is set; the flag only decides whether the convolution tail is kept. Use it when a downstream tool expects exactly the input's frame count. Target-independent. |
 | `--measure-only` | Flag | **Off** | Analyzes true-peak levels and meter reports without writing WAV output. | • Evaluates audio peaks, crest factors, and BS.1770 loudness without disk I/O. Target-independent. |
 | `--measure-wav <PATH>` | Path to WAV | **Off** (`None`) | Shorthand convenience flag for `--input <wav> --bypass-eq --measure-only`. | • Instant command-line true-peak audio analysis. Target-independent. |
 
@@ -892,10 +891,12 @@ For a `48,000 Hz` setup, add the following to `~/.config/mpv/mpv.conf` (Linux/ma
 # Lock mpv output rate to match the IR sample rate so mpv never inserts a second default resampler
 audio-samplerate=48000
 
-# 64-bit double Kaiser (beta=16, 153.9 dB formula) resampler -> non-uniform partitioned f64 convolution
+# 64-bit double Kaiser (beta=16, 153.9 dB low-pass design equivalent) resampler -> non-uniform partitioned f64 convolution
 # minp=1024:maxp=8192 keeps head block latency to ~21.3 ms for video A/V sync
 af=lavfi=[aformat=sample_fmts=dblp,aresample=48000:filter_size=256:phase_shift=12:cutoff=0.98:filter_type=kaiser:kaiser_beta=16:osf=dblp[in];amovie=/etc/mpv/jbl770nc_f64_48k.wav,aformat=sample_fmts=dblp[ir];[in][ir]afir=irfmt=mono:irnorm=-1:wet=1:minp=1024:maxp=8192:precision=double]
 ```
+
+**Transient headroom:** the `afir` chain above is linear and has no limiter. The printed preamp bounds a steady sine at $\max|H| = \text{Headroom}$, but the worst-case time-domain gain of the same filter is $\|h\|_1$, printed by HyprEQ as `Linear gain` / `||h||_1 bound` and typically higher. If source peaks approach $0\text{ dBFS}$, either lower `volume` in `mpv.conf` by at least that margin, or append a limiter after `afir`, e.g. `afir=...,alimiter=limit=0.891:level=false:latency=true` ($0.891 \approx -1\text{ dBFS}$).
 
 ### Platform & Path Notes
 - **FFmpeg Version:** The `afir` options `minp`, `maxp`, and `precision=double` require **FFmpeg 6.0 or newer**.

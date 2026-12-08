@@ -439,14 +439,16 @@ fn report_leaves_the_audio_alone_and_split_changes_it() {
         "split printed a shared filter it did not apply:\n{out_split}"
     );
     // Re-pinned with the 479-bin placement ensemble + global fit grid for dt770_80:
-    // with smooth QP regularization across the notch zone, 31 left knots and 41 right knots are held/blended,
-    // moving the centre in 41 knots.
+    // with smooth QP regularization across the notch zone, 30 left knots and 41 right knots are
+    // held/blended, moving the centre in 41 knots. The left count moved from 31 to 30 when the
+    // ensemble level became a 300–3000 Hz band median instead of a single 1 kHz point; measured
+    // under a temporary 1 kHz sabotage the run prints 31/41 again, so this number pins that fix.
     assert!(
         out_split.contains("Centre            : moved in 41 knot(s)"),
         "split did not account for the ceiling biting:\n{out_split}"
     );
     assert!(
-        out_split.contains("Notch cap         : held 31 left / 41 right knot(s)"),
+        out_split.contains("Notch cap         : held 30 left / 41 right knot(s)"),
         "the ceiling's accounting is missing:\n{out_split}"
     );
 
@@ -841,49 +843,369 @@ fn verifying_changes_no_audio_and_says_what_it_compared() {
 #[test]
 fn verification_refuses_before_writing_a_single_file() {
     let seed = stereo_bytes("verify-refuse");
-    for (tag, args) in [
-        (
-            "bypass",
-            vec![
-                "-H",
-                "dt770_80",
-                "--no-target-preset",
-                "--no-plot",
-                "--bypass-eq",
-                "--verify-with",
-            ],
-        ),
-        (
+    let dir = scratch("bypass");
+    std::fs::write(dir.join("in.wav"), &seed).expect("fixture");
+    std::fs::write(dir.join("cap.csv"), "1000.0,0.0\n2000.0,0.0\n").expect("capture");
+    let args = [
+        "-H",
+        "dt770_80",
+        "--no-target-preset",
+        "--no-plot",
+        "--bypass-eq",
+        "--verify-with",
+        "cap.csv",
+    ];
+    let (code, stdout, stderr) = run_in(&dir, &args);
+    assert_eq!(code, Some(2), "`bypass` was not a usage error:\n{stdout}");
+    assert!(
+        stderr.contains("--verify-with"),
+        "`bypass` was refused for some other reason: {stderr}"
+    );
+    assert_eq!(
+        std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0),
+        2,
+        "`bypass` wrote files before refusing"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A mono impulse at frame 0 in both channels, written as IEEE float. The sharpest possible
+/// marker of "where does the written file actually start".
+fn write_impulse_wav(path: &Path, frames: usize) {
+    let mut ch = vec![0.0f64; frames];
+    ch[0] = 0.5;
+    hypreq::wav::write_wav_ieee_float(path, &[ch.clone(), ch], 48_000, 32)
+        .expect("write impulse wav");
+}
+
+fn peak_frame(wav: &hypreq::wav::WavAudio) -> usize {
+    wav.planar[0]
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+        .map(|(i, _)| i)
+        .unwrap_or(0)
+}
+
+/// `--stereo split` applies two filters, so verification runs once per ear against that ear's own
+/// delivered kernel. It used to be refused outright, and a shared/mean prediction would hide the
+/// interaural difference the split exists to make.
+#[test]
+fn split_verify_runs_once_per_ear_against_each_ears_own_filter() {
+    let dir = scratch("split-verify");
+    write_impulse_wav(&dir.join("in.wav"), 4800);
+    std::fs::write(dir.join("cap.csv"), "20,0\n1000,0\n20000,0\n").expect("capture");
+    let (code, stdout, stderr) = run_in(
+        &dir,
+        &[
+            "-H",
+            "dt770_80",
+            "--no-target-preset",
+            "--input",
+            "in.wav",
+            "--stereo",
             "split",
-            vec![
-                "--input",
-                "in.wav",
-                "--no-plot",
-                "--stereo",
-                "split",
-                "--verify-with",
-            ],
-        ),
-    ] {
-        let dir = scratch(tag);
-        std::fs::write(dir.join("in.wav"), &seed).expect("fixture");
-        std::fs::write(dir.join("cap.csv"), "1000.0,0.0\n2000.0,0.0\n").expect("capture");
-        let mut argv = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        argv.push("cap.csv".to_string());
-        let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
-        let (code, stdout, stderr) = run_in(&dir, &refs);
-        assert_eq!(code, Some(2), "`{tag}` was not a usage error:\n{stdout}");
-        assert!(
-            stderr.contains("--verify-with"),
-            "`{tag}` was refused for some other reason: {stderr}"
-        );
-        assert_eq!(
-            std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0),
-            2,
-            "`{tag}` wrote files before refusing"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
+            "--taps",
+            "8192",
+            "--verify-with",
+            "cap.csv",
+            "--output",
+            "out.wav",
+            "--no-plot",
+        ],
+    );
+    assert_eq!(code, Some(0), "split + verify failed: {stderr}\n{stdout}");
+    assert_eq!(
+        stdout.matches("=== Verification (post-EQ").count(),
+        2,
+        "expected one verification per ear:\n{stdout}"
+    );
+    assert!(stdout.contains("left-ear filter"), "{stdout}");
+    assert!(stdout.contains("right-ear filter"), "{stdout}");
+    let left = dir.join("dt770_80ohm_left_verification.csv");
+    let right = dir.join("dt770_80ohm_right_verification.csv");
+    assert!(
+        left.exists() && right.exists(),
+        "per-ear tables missing: left {} right {}",
+        left.exists(),
+        right.exists()
+    );
+    assert_ne!(
+        read_bytes(&left),
+        read_bytes(&right),
+        "the two ears were judged against the same prediction"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The written audio starts at the input's first sample. Latency — the limiter's lookahead, the
+/// phase matcher's shared modelling delay, the phase stage's added delay — is not programme and is
+/// removed whatever `--trim-tail` says; that flag decides only whether the post-input tail survives.
+#[test]
+fn written_audio_starts_at_the_input_and_trim_tail_keeps_only_the_tail_decision() {
+    let dir = scratch("latency");
+    let n = 4800usize;
+    write_impulse_wav(&dir.join("in.wav"), n);
+
+    // Limiter-only: the old default wrote 122 frames of lookahead silence before the impulse.
+    let (code, _, err) = run_in(
+        &dir,
+        &[
+            "--input",
+            "in.wav",
+            "--bypass-eq",
+            "--output",
+            "bypass.wav",
+            "--no-plot",
+        ],
+    );
+    assert_eq!(code, Some(0), "bypass run failed: {err}");
+    let bypass = hypreq::wav::read_wav(&dir.join("bypass.wav")).expect("bypass wav");
+    assert_eq!(
+        bypass.frames(),
+        n,
+        "a limiter-only render is the input's own length"
+    );
+    assert!(
+        peak_frame(&bypass) <= 2,
+        "the limiter lookahead is still at the head of the file: peak at frame {} of {n}",
+        peak_frame(&bypass)
+    );
+
+    // Shared EQ: a real convolution tail, kept by default and dropped only with --trim-tail.
+    let (code, _, err) = run_in(
+        &dir,
+        &[
+            "-H",
+            "dt770_80",
+            "--no-target-preset",
+            "--input",
+            "in.wav",
+            "--taps",
+            "8192",
+            "--output",
+            "eq.wav",
+            "--no-plot",
+        ],
+    );
+    assert_eq!(code, Some(0), "shared EQ run failed: {err}");
+    let eq = hypreq::wav::read_wav(&dir.join("eq.wav")).expect("eq wav");
+    assert!(
+        eq.frames() > n,
+        "the convolution tail was dropped without --trim-tail: {} frames",
+        eq.frames()
+    );
+    assert!(
+        peak_frame(&eq) <= 2,
+        "the minimum-phase filter does not start at the input: peak at frame {}",
+        peak_frame(&eq)
+    );
+    let (code, _, err) = run_in(
+        &dir,
+        &[
+            "-H",
+            "dt770_80",
+            "--no-target-preset",
+            "--input",
+            "in.wav",
+            "--taps",
+            "8192",
+            "--trim-tail",
+            "--output",
+            "eq_trim.wav",
+            "--no-plot",
+        ],
+    );
+    assert_eq!(code, Some(0), "trimmed EQ run failed: {err}");
+    let eq_trim = hypreq::wav::read_wav(&dir.join("eq_trim.wav")).expect("trimmed eq wav");
+    assert_eq!(
+        eq_trim.frames(),
+        n,
+        "--trim-tail must drop the post-input tail"
+    );
+    assert!(
+        peak_frame(&eq_trim) <= 2,
+        "trimming moved the start of the file: peak at frame {}",
+        peak_frame(&eq_trim)
+    );
+
+    // Phase-matched split: the pair is centred at a shared causal delay chosen by an IGD search
+    // (from the interaural differential's ring floor up to n_taps / 2). That latency is removed by
+    // default, so the peak must be at the input, not at the delay plus the limiter lookahead.
+    let (code, stdout, err) = run_in(
+        &dir,
+        &[
+            "-H",
+            "dt770_80",
+            "--no-target-preset",
+            "--input",
+            "in.wav",
+            "--stereo",
+            "split",
+            "--stereo-phase-match",
+            "--taps",
+            "8192",
+            "--output",
+            "split.wav",
+            "--no-plot",
+        ],
+    );
+    assert_eq!(code, Some(0), "phase-matched split failed: {err}");
+    let delay_line = stdout
+        .lines()
+        .find(|l| l.contains("Phase-match delay :"))
+        .unwrap_or_else(|| panic!("no shared causal delay line:\n{stdout}"));
+    let pm_delay: usize = delay_line
+        .split(':')
+        .nth(1)
+        .and_then(|s| s.split_whitespace().next())
+        .and_then(|s| s.parse().ok())
+        .expect("shared causal delay in samples");
+    assert!(
+        pm_delay > 0,
+        "a phase-matched pair must have a shared causal delay: {delay_line}"
+    );
+    let split = hypreq::wav::read_wav(&dir.join("split.wav")).expect("split wav");
+    assert!(
+        split.frames() > n,
+        "the split filter's tail was dropped without --trim-tail: {} frames",
+        split.frames()
+    );
+    let peak = peak_frame(&split);
+    assert!(
+        peak <= 8,
+        "the {pm_delay}-sample modelling delay is still at the head of the file: peak at frame {peak}"
+    );
+    let (code, _, err) = run_in(
+        &dir,
+        &[
+            "-H",
+            "dt770_80",
+            "--no-target-preset",
+            "--input",
+            "in.wav",
+            "--stereo",
+            "split",
+            "--stereo-phase-match",
+            "--taps",
+            "8192",
+            "--trim-tail",
+            "--output",
+            "split_trim.wav",
+            "--no-plot",
+        ],
+    );
+    assert_eq!(code, Some(0), "trimmed split run failed: {err}");
+    let split_trim = hypreq::wav::read_wav(&dir.join("split_trim.wav")).expect("trimmed split wav");
+    assert_eq!(
+        split_trim.frames(),
+        n,
+        "--trim-tail must drop the split filter's tail"
+    );
+    assert!(
+        peak_frame(&split_trim) <= 8,
+        "trimming the split filter moved its start: peak at frame {}",
+        peak_frame(&split_trim)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The removed `limit_ir` stage rescaled the whole kernel by the IR's own sample peak whenever
+/// that peak exceeded the limiter ceiling — a number about the filter's shape, not about any
+/// output — and subtracted the extra cut from the preamp. On a shipped model with a low ceiling
+/// that cut reached 6.5 dB and the report still printed the requested headroom beside it.
+#[test]
+fn an_ir_is_not_peak_scaled_and_its_preamp_is_the_requested_staging() {
+    let stdout = run(
+        "ir-not-peak-scaled",
+        &["-H", "ft1pro", "--tp-ceiling", "-12", "--no-plot"],
+    );
+    let line = stdout
+        .lines()
+        .find(|l| l.contains("Total Preamp"))
+        .expect("the report states its preamp");
+    let preamp: f64 = line
+        .split(':')
+        .nth(1)
+        .and_then(|s| s.split_whitespace().next())
+        .and_then(|s| s.parse().ok())
+        .expect("preamp number");
+    let max_boost: f64 = line
+        .split("Max Boost +")
+        .nth(1)
+        .and_then(|s| s.split(" dB").next())
+        .and_then(|s| s.parse().ok())
+        .expect("max boost number");
+    let headroom: f64 = line
+        .split(", ")
+        .nth(1)
+        .and_then(|s| s.split_whitespace().next())
+        .and_then(|s| s.parse().ok())
+        .expect("headroom number");
+    let expected = headroom - max_boost;
+    assert!(
+        (preamp - expected).abs() < 0.011,
+        "the emitted filter was cut beyond the requested staging: preamp {preamp} dB, but \
+         headroom {headroom} - max boost {max_boost} = {expected:.2} dB\n{line}"
+    );
+    // The IR's own true peak is not clamped to the limiter ceiling: the removed stage printed
+    // exactly -12.000 dBTP here, while the filter's own peak is about -8.0 dBTP.
+    let peak_line = stdout
+        .lines()
+        .find(|l| l.contains("IR Peak / Meter"))
+        .expect("the section [1] meter line");
+    let ir_tp: f64 = peak_line
+        .split('|')
+        .nth(1)
+        .and_then(|s| s.split_whitespace().next())
+        .and_then(|s| s.parse().ok())
+        .expect("IR true peak");
+    assert!(
+        ir_tp > -10.0,
+        "the IR was scaled down to the limiter ceiling instead of the requested staging: \
+         {ir_tp} dBTP\n{peak_line}"
+    );
+}
+
+/// A model's recorded `regularize` is data the run consults; a value that is neither a documented
+/// word nor a finite knee is a database defect, not a silent `off`.
+#[test]
+fn a_bad_model_regularize_value_is_a_database_error() {
+    let dir = scratch("bad-regularize");
+    let models = dir.join("models");
+    std::fs::create_dir_all(&models).expect("models dir");
+    std::fs::write(
+        models.join("bad.json"),
+        r#"{"name":"Bad Regularize Test Set","file_prefix":"bad","target":"harman_2018","harm_offset":0.0,"hf_bypass_hz":10000.0,"safe_cap_db":6.0,"regularize":"atuo","raw_pts":[[20.0,0.0],[1000.0,0.0],[20000.0,0.0]],"ctrl_pts":[[20.0,0.0],[1000.0,0.0],[20000.0,0.0]]}"#,
+    )
+    .expect("model file");
+    let (code, stdout, stderr) =
+        run_in(&dir, &["-H", "bad", "--models-dir", "models", "--no-plot"]);
+    assert_eq!(
+        code,
+        Some(1),
+        "a malformed database value must be an error, got {code:?}\n{stdout}{stderr}"
+    );
+    assert!(
+        stderr.contains("regularize") && stderr.contains("atuo"),
+        "the error did not name the bad value: {stderr}"
+    );
+    assert!(
+        stderr.contains("'off', 'auto'"),
+        "the error did not name the accepted values: {stderr}"
+    );
+    // Nothing was written before the refusal (the model file is the only file in the directory).
+    let files: Vec<String> = std::fs::read_dir(&dir)
+        .expect("scratch readable")
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        files.iter().all(|f| f == "bad.json"),
+        "the refusal came after output was written: {files:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -2193,10 +2515,14 @@ fn an_impossible_crossover_is_refused_before_a_single_file_is_written() {
     assert!(stderr2.contains("--experimental-phase"), "{stderr2}");
 }
 
+/// The written IR is the filter the report stages, not a rescaled copy whose own sample peak sits
+/// on `--tp-ceiling`. That ceiling belongs to the `--input` audio limiter; the old `limit_ir`
+/// clamped this model's IR from +1.83 dBTP to exactly 0.000 dBTP and quietly took the difference
+/// out of the preamp (6.00 dB headroom - 4.62 dB max boost = +1.38 dB, not -0.65 dB).
 #[test]
-fn model_run_applies_true_peak_limiter_to_written_ir_when_enabled() {
+fn a_model_ir_is_written_with_its_staging_and_not_rescaled_to_the_tp_ceiling() {
     let dir = scratch("limit-ir");
-    let (code, _, stderr) = run_in(
+    let (code, stdout, stderr) = run_in(
         &dir,
         &[
             "-H",
@@ -2212,13 +2538,17 @@ fn model_run_applies_true_peak_limiter_to_written_ir_when_enabled() {
         ],
     );
     assert_eq!(code, Some(0), "run failed: {stderr}");
+    assert!(
+        stdout.contains("6.00 dB steady-state headroom"),
+        "the requested headroom was not delivered: {stdout}"
+    );
     let wav_path = dir.join("jbl770nc_f64_48k.wav");
     assert!(wav_path.exists(), "IR wav was not written");
     let wav = hypreq::wav::read_wav(&wav_path).expect("read wav");
     let m = hypreq::measure::measure_signal(&wav.planar, 48000, hypreq::tp::Ratio::X16);
     assert!(
-        m.true_peak_dbtp <= 0.0 + 1e-4,
-        "written IR true peak was not limited to ceiling: got {} dBTP",
+        m.true_peak_dbtp > 0.5,
+        "the written IR was rescaled to the 0 dBTP ceiling instead of keeping its staging: got {} dBTP",
         m.true_peak_dbtp
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -2421,10 +2751,20 @@ fn stereo_phase_match_cli_audits_and_eliminates_dichotic_igd() {
         stdout.contains("Interaural GD     :") && stdout.contains("within 35 µs"),
         "expected IGD within 35 µs: {stdout}"
     );
-    assert!(
-        stdout.contains("Phase-match delay : 4096 samples"),
-        "expected shared causal delay line: {stdout}"
-    );
+    // The shared delay is searched from the interaural differential's ring floor up to `n_taps / 2`
+    // (the old fixed value), so assert that the run reports a positive one rather than a magic
+    // number.
+    let delay_line = stdout
+        .lines()
+        .find(|l| l.contains("Phase-match delay :"))
+        .unwrap_or_else(|| panic!("expected a shared causal delay line:\n{stdout}"));
+    let pm_delay: usize = delay_line
+        .split(':')
+        .nth(1)
+        .and_then(|s| s.split_whitespace().next())
+        .and_then(|s| s.parse().ok())
+        .expect("shared causal delay in samples");
+    assert!(pm_delay > 0, "{delay_line}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

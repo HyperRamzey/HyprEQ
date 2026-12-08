@@ -319,8 +319,8 @@ pub struct Derivation {
 }
 
 impl Model {
-    /// This model's control curve, regularized by how well its own measurement fits a smoothed
-    /// version of itself.
+    /// This model's control curve, regularized by how far its own measurement dips below a
+    /// smoothed version of itself.
     ///
     /// Two cases, because the models differ in what there is to regularize. A model whose knots
     /// were derived from a target gets the regularized *inversion* — the same derivation, the
@@ -691,7 +691,8 @@ pub fn derive_ctrl_pts_from_raw(
 /// Extracted verbatim from [`derive_ctrl_pts_from_raw`] so the regularized derivation below
 /// runs the *same* arithmetic on the same branches; a second copy of a taper is a second chance
 /// for the two curves to disagree somewhere nobody compares them. The float operations are in
-/// the same order as before the extraction, which is what keeps the default path byte-identical.
+/// the same order as before the extraction, which is what keeps the plain derivation
+/// (`--regularize off`, the parity baseline) byte-identical to the reference program.
 fn shape_error(
     e: f64,
     f: f64,
@@ -715,13 +716,14 @@ fn shape_error(
     }
 }
 
-/// [`derive_ctrl_pts_from_raw`], with the inversion regularized by how well the measurement
-/// fits a smoothed version of itself.
+/// [`derive_ctrl_pts_from_raw`], with the inversion regularized by how far the measurement
+/// dips below a smoothed version of itself.
 ///
 /// Same knots, same fixture shaping, same 0.01 dB grid — only the demand at each frequency is
-/// negotiated by `β` first, so a band the measurement cannot support falls back toward 0 dB
-/// instead of demanding whatever `target − raw` asked for. See [`crate::fit`] for the form and
-/// for why it regularizes toward unity rather than toward silence.
+/// negotiated by `β` first, so a **dip** the measurement cannot support falls back toward 0 dB
+/// instead of demanding whatever boost `target − raw` asked for. The deviation is one-sided:
+/// a peak in the measurement is minimum-phase and gets its full cut. See [`crate::fit`] for the
+/// form, the sign, and why it regularizes toward unity rather than toward silence.
 #[must_use]
 pub fn derive_ctrl_pts_from_raw_regularized(
     raw_pts: &[Point],
